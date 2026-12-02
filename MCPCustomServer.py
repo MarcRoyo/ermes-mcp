@@ -9,10 +9,15 @@ import threading
 from datetime import datetime, timezone
 from pathlib import Path
 
+import duckdb
 import pyarrow as pa
 import pyarrow.dataset as ds
 
 from deltalake import DeltaTable, write_deltalake
+from deltalake.exceptions import DeltaError, TableNotFoundError
+from sqlglot.errors import SqlglotError
+
+from financial_datasets import DatasetRegistry, SelectionUpdateError
 
 from fastmcp import FastMCP, Context
 from fastmcp.exceptions import ToolError
@@ -40,6 +45,7 @@ WEB_SCRAPING_PATH = "./delta_data/web_scraping_data"
 
 
 INTENT_THRESHOLDS = {
+    "finances": 0.7,
     "hora": 0.75,
     "index": 0.75,
     "musica": 0.75,
@@ -144,6 +150,80 @@ if not logger.handlers:
 mcp = FastMCP(
     name="Dice Roller"
 )
+
+
+datasets = DatasetRegistry()
+data_selections = DatasetRegistry(track_journal_rows=True)
+
+
+@mcp.tool(annotations={"readOnlyHint": False, "destructiveHint": False, "openWorldHint": False})
+async def create_dataset(query: str) -> dict:
+    """Run one read-only SQL SELECT on journal_entries or categories and register its result."""
+    return await _run_financial_select(datasets, query)
+
+
+async def _run_financial_select(registry: DatasetRegistry, query: str) -> dict:
+    try:
+        return await asyncio.to_thread(registry.create, query)
+    except TableNotFoundError as exc:
+        raise ToolError("A requested financial table does not exist yet.") from exc
+    except (ValueError, SqlglotError, duckdb.Error) as exc:
+        raise ToolError("Could not run the supplied financial SELECT.") from exc
+    except (KeyError, DeltaError, OSError) as exc:
+        logger.exception("Could not read financial data for a dataset")
+        raise ToolError("Financial dataset storage is unavailable.") from exc
+
+
+@mcp.tool(annotations={"readOnlyHint": True, "openWorldHint": False})
+async def list_datasets() -> dict:
+    """List the IDs, columns and row counts of datasets retained in MCP memory."""
+    return {"datasets": datasets.list()}
+
+
+@mcp.tool(annotations={"readOnlyHint": False, "destructiveHint": False, "openWorldHint": False})
+async def create_data_selection(query: str) -> dict:
+    """Save the result of a read-only SELECT on journal_entries or categories and return its metadata."""
+    selection = await _run_financial_select(data_selections, query)
+    return {key: value for key, value in selection.items() if key != "rows"}
+
+
+@mcp.tool(annotations={"readOnlyHint": True, "openWorldHint": False})
+async def list_data_selections() -> dict:
+    """List retained selection IDs, columns, row counts and truncation flags."""
+    return {"selections": data_selections.list()}
+
+
+@mcp.tool(annotations={"readOnlyHint": True, "openWorldHint": False})
+async def get_data_from_selection(selection_id: str) -> dict:
+    """Retrieve the stored rows and metadata for a selection ID without rerunning its SQL."""
+    selection = data_selections.get(selection_id)
+    if selection is None:
+        raise ToolError("The data selection does not exist or has expired.")
+    return selection
+
+
+@mcp.tool(annotations={"readOnlyHint": False, "destructiveHint": True, "openWorldHint": False})
+async def assign_journal_category(selection_id: str, category: str) -> dict:
+    """Assign an existing category by name or ID to the retained journal rows."""
+    try:
+        return await asyncio.to_thread(data_selections.assign_journal_category, selection_id, category)
+    except SelectionUpdateError as exc:
+        raise ToolError(str(exc)) from exc
+    except (KeyError, DeltaError, OSError, pa.ArrowException) as exc:
+        logger.exception("Could not assign a journal category")
+        raise ToolError("Could not save the journal category assignment.") from exc
+
+
+@mcp.tool(annotations={"readOnlyHint": False, "destructiveHint": True, "openWorldHint": False})
+async def auto_categorize_journal_entries(selection_id: str) -> dict:
+    """Apply published deterministic category rules to the saved journal selection."""
+    try:
+        return await asyncio.to_thread(data_selections.auto_categorize_journal_entries, selection_id)
+    except SelectionUpdateError as exc:
+        raise ToolError(str(exc)) from exc
+    except (KeyError, ValueError, DeltaError, OSError, pa.ArrowException) as exc:
+        logger.exception("Could not categorize the journal selection")
+        raise ToolError("Could not apply the published category rules to the selection.") from exc
 
 
 # =============================================================================
