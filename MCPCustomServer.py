@@ -17,6 +17,8 @@ from deltalake import DeltaTable, write_deltalake
 from deltalake.exceptions import DeltaError, TableNotFoundError
 from sqlglot.errors import SqlglotError
 
+from uuid import UUID
+
 from financial_datasets import DatasetRegistry, SelectionUpdateError
 
 from fastmcp import FastMCP, Context
@@ -158,13 +160,15 @@ data_selections = DatasetRegistry(track_journal_rows=True)
 
 @mcp.tool(annotations={"readOnlyHint": False, "destructiveHint": False, "openWorldHint": False})
 async def create_dataset(query: str) -> dict:
-    """Run one read-only SQL SELECT on journal_entries or categories and register its result."""
+    """Run one read-only SQL SELECT on journal_entries, categories, or bank_accounts and register its result."""
     return await _run_financial_select(datasets, query)
 
 
-async def _run_financial_select(registry: DatasetRegistry, query: str) -> dict:
+async def _run_financial_select(registry: DatasetRegistry, query: str, *, selection_id: str | None = None) -> dict:
     try:
-        return await asyncio.to_thread(registry.create, query)
+        return await asyncio.to_thread(registry.create, query, selection_id=selection_id)
+    except SelectionUpdateError as exc:
+        raise ToolError(str(exc)) from exc
     except TableNotFoundError as exc:
         raise ToolError("A requested financial table does not exist yet.") from exc
     except (ValueError, SqlglotError, duckdb.Error) as exc:
@@ -181,9 +185,12 @@ async def list_datasets() -> dict:
 
 
 @mcp.tool(annotations={"readOnlyHint": False, "destructiveHint": False, "openWorldHint": False})
-async def create_data_selection(query: str) -> dict:
-    """Save the result of a read-only SELECT on journal_entries or categories and return its metadata."""
-    selection = await _run_financial_select(data_selections, query)
+async def create_data_selection(query: str, selection_id: str | None = None) -> dict:
+    """Save a SELECT result from journal_entries, categories, or bank_accounts.
+
+    Pass selection_id to restrict a journal_entries query to retained rows.
+    """
+    selection = await _run_financial_select(data_selections, query, selection_id=selection_id)
     return {key: value for key, value in selection.items() if key != "rows"}
 
 
@@ -211,6 +218,18 @@ async def assign_journal_category(selection_id: str, category: str) -> dict:
         raise ToolError(str(exc)) from exc
     except (KeyError, DeltaError, OSError, pa.ArrowException) as exc:
         logger.exception("Could not assign a journal category")
+        raise ToolError("Could not save the journal category assignment.") from exc
+
+
+@mcp.tool(annotations={"readOnlyHint": False, "destructiveHint": True, "openWorldHint": False})
+async def assign_journal_category_by_record_id(record_id: UUID, category: str) -> dict:
+    """Assign one existing category by name or ID to the journal entry with this record ID."""
+    try:
+        return await asyncio.to_thread(data_selections.assign_journal_category_by_record_id, record_id, category)
+    except SelectionUpdateError as exc:
+        raise ToolError(str(exc)) from exc
+    except (KeyError, DeltaError, OSError, pa.ArrowException) as exc:
+        logger.exception("Could not assign a journal category by record ID")
         raise ToolError("Could not save the journal category assignment.") from exc
 
 

@@ -1,3 +1,5 @@
+from __future__ import annotations
+
 import os
 import re
 from collections import Counter
@@ -6,7 +8,7 @@ from dataclasses import dataclass
 from fcntl import LOCK_EX, flock
 from pathlib import Path
 from threading import Lock, Timer
-from uuid import uuid4
+from uuid import UUID, uuid4
 
 import duckdb
 import pyarrow as pa
@@ -19,7 +21,7 @@ from sqlglot import exp
 from category_rule_evaluator import load_rules, matching_categories
 
 
-TABLES = frozenset({"journal_entries", "categories"})
+TABLES = frozenset({"journal_entries", "categories", "bank_accounts"})
 JOURNAL_LIST_COLUMNS = (
     "operation_date", "description", "amount", "record_id", "import_id", "balance", "category_name",
 )
@@ -57,7 +59,7 @@ def validated_query(sql: str) -> tuple[exp.Select, set[str]]:
         )
         or query.find(exp.With, exp.Subquery, exp.Into, exp.SetOperation)
     ):
-        raise ValueError("SELECT may only use journal_entries and categories")
+        raise ValueError("SELECT may only use journal_entries, categories, and bank_accounts")
 
     for function in query.find_all(exp.Func):
         name = function.name.upper() if isinstance(function, exp.Anonymous) else function.sql_name()
@@ -83,6 +85,7 @@ class SelectionUpdateError(ValueError):
 class JournalSelection:
     version: int
     keys: tuple[tuple, ...]
+    rows: pa.Table
 
 
 def journal_row_keys(table: pa.Table):
@@ -104,8 +107,16 @@ class DatasetRegistry:
         self._datasets: dict[str, tuple[dict, JournalSelection | None]] = {}
         self._lock = Lock()
 
-    def create(self, sql: str) -> dict:
+    def create(self, sql: str, *, selection_id: str | None = None) -> dict:
         query, sources = validated_query(sql)
+        selected_rows = None
+        if selection_id is not None:
+            with self._lock:
+                entry = self._datasets.get(selection_id)
+            if entry is None or entry[1] is None or sources != {"journal_entries"}:
+                raise SelectionUpdateError("Select individual journal entries again before grouping them.")
+            selected_rows = entry[1].rows
+
         limit = query.args.get("limit")
         if limit is not None and (
             not isinstance(limit.expression, exp.Literal) or not limit.expression.is_int
@@ -115,7 +126,7 @@ class DatasetRegistry:
             query = query.limit(MAX_RESULTS + 1)
 
         root = Path(os.environ["ERMES_FINANCIAL_DATA_ROOT"])
-        track_rows = self._track_journal_rows and can_update_journal_rows(query, sources)
+        track_rows = self._track_journal_rows and selected_rows is None and can_update_journal_rows(query, sources)
         journal_snapshot = None
         with closing(duckdb.connect(config={
             "enable_external_access": "false",
@@ -123,8 +134,11 @@ class DatasetRegistry:
             "memory_limit": "256MB",
         })) as connection:
             for name in sources:
-                delta = DeltaTable(str(root / name))
-                table = read_table(delta, name)
+                if selected_rows is None:
+                    delta = DeltaTable(str(root / name))
+                    table = read_table(delta, name)
+                else:
+                    table = selected_rows
                 if track_rows:
                     journal_snapshot = table
                     version = delta.version()
@@ -149,9 +163,8 @@ class DatasetRegistry:
         journal_selection = None
         if journal_snapshot is not None:
             positions = visible.column(visible.num_columns - 1)
-            journal_selection = JournalSelection(
-                version, tuple(journal_row_keys(journal_snapshot.take(positions)))
-            )
+            selected = journal_snapshot.take(positions)
+            journal_selection = JournalSelection(version, tuple(journal_row_keys(selected)), selected)
             visible = visible.select([
                 index for index, name in enumerate(visible.column_names) if name != ROW_POSITION
             ])
@@ -214,26 +227,52 @@ class DatasetRegistry:
 
     def assign_journal_category(self, selection_id: str, category: str) -> dict:
         with self.journal_selection_for_update(selection_id) as (root, journal, table, mask):
+            return self._assign_category(journal, table, mask, self._resolve_category(root, category))
+
+    def assign_journal_category_by_record_id(self, record_id: UUID, category: str) -> dict:
+        root = Path(os.environ["ERMES_FINANCIAL_DATA_ROOT"])
+        with (root / ".journal_entries.lock").open("a") as lock:
+            flock(lock, LOCK_EX)
+            target = self._resolve_category(root, category)
             try:
-                categories = DeltaTable(str(root / "categories")).to_pyarrow_table(columns=["id", "name"])
+                journal = DeltaTable(str(root / "journal_entries"))
             except TableNotFoundError as exc:
-                raise SelectionUpdateError("There are no categories yet.") from exc
-            category = category.strip().casefold()
-            records = categories.to_pylist()
-            matches = [row for row in records if row["id"].casefold() == category]
-            if not matches:
-                matches = [row for row in records if row["name"].strip().casefold() == category]
-            if len(matches) != 1:
+                raise SelectionUpdateError("There are no journal entries yet.") from exc
+            table = read_table(journal, "journal_entries")
+            mask = pc.fill_null(pc.equal(table["record_id"], str(record_id)), False).to_pylist()
+            count = sum(mask)
+            if count != 1:
                 raise SelectionUpdateError(
-                    "More than one category has that name. Specify its ID."
-                    if matches else "The specified category does not exist."
+                    "More than one journal entry has that record ID."
+                    if count else "No journal entry has that record ID."
                 )
-            target = matches[0]
-            selected_rows = pa.array(mask)
-            for column, value in (("category_id", target["id"]), ("category_name", target["name"])):
-                values = pc.if_else(selected_rows, pa.scalar(value), table[column])
-                table = table.set_column(table.schema.get_field_index(column), column, values)
-            write_deltalake(journal, table, mode="overwrite", schema_mode="merge")
+            return self._assign_category(journal, table, mask, target)
+
+    @staticmethod
+    def _resolve_category(root: Path, category: str) -> dict:
+        try:
+            categories = DeltaTable(str(root / "categories")).to_pyarrow_table(columns=["id", "name"])
+        except TableNotFoundError as exc:
+            raise SelectionUpdateError("There are no categories yet.") from exc
+        category = category.strip().casefold()
+        records = categories.to_pylist()
+        matches = [row for row in records if row["id"].casefold() == category]
+        if not matches:
+            matches = [row for row in records if row["name"].strip().casefold() == category]
+        if len(matches) != 1:
+            raise SelectionUpdateError(
+                "More than one category has that name. Specify its ID."
+                if matches else "The specified category does not exist."
+            )
+        return matches[0]
+
+    @staticmethod
+    def _assign_category(journal: DeltaTable, table: pa.Table, mask: list[bool], target: dict) -> dict:
+        selected_rows = pa.array(mask)
+        for column, value in (("category_id", target["id"]), ("category_name", target["name"])):
+            values = pc.if_else(selected_rows, pa.scalar(value), table[column])
+            table = table.set_column(table.schema.get_field_index(column), column, values)
+        write_deltalake(journal, table, mode="overwrite", schema_mode="merge")
         return {"updated_rows": sum(mask), "category_id": target["id"], "category_name": target["name"]}
 
     def auto_categorize_journal_entries(self, selection_id: str) -> dict:
