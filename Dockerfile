@@ -44,6 +44,7 @@ RUN poetry install \
 
 # Copy application source
 COPY --chown=user:user . .
+COPY --from=financial --chown=user:user patrimony_admin.py financial_ids.py bank_accounts.py bank_accounts_admin.py ./
 
 EXPOSE 8182
 

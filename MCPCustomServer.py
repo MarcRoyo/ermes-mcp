@@ -20,6 +20,8 @@ from sqlglot.errors import SqlglotError
 from uuid import UUID
 
 from financial_datasets import DatasetRegistry, SelectionUpdateError
+from financial_records import save_financial_record, validate_financial_record
+from write_tracing import trace_write
 
 from fastmcp import FastMCP, Context
 from fastmcp.exceptions import ToolError
@@ -158,6 +160,30 @@ datasets = DatasetRegistry()
 data_selections = DatasetRegistry(track_journal_rows=True)
 
 
+@mcp.tool(annotations={"readOnlyHint": True, "openWorldHint": False})
+async def check_financial_record(kind: str, fields: dict) -> dict:
+    """Check a draft against all affected JSON schemas and Delta relations without saving it."""
+    try:
+        return await asyncio.to_thread(validate_financial_record, kind, fields)
+    except (ValueError, ArithmeticError) as exc:
+        raise ToolError(str(exc)) from exc
+    except (KeyError, DeltaError, OSError) as exc:
+        logger.exception("Could not validate financial record")
+        raise ToolError("No s'han pogut validar les dades financeres.") from exc
+
+
+@mcp.tool(annotations={"readOnlyHint": False, "destructiveHint": False, "openWorldHint": False})
+async def create_financial_record(kind: str, fields: dict) -> dict:
+    """Save confirmed bank, investment, asset, or liability data in Delta."""
+    try:
+        return await trace_write(save_financial_record, kind, fields)
+    except (ValueError, ArithmeticError) as exc:
+        raise ToolError(str(exc)) from exc
+    except (KeyError, DeltaError, OSError) as exc:
+        logger.exception("Could not save financial record")
+        raise ToolError("No s'han pogut desar les dades financeres.") from exc
+
+
 @mcp.tool(annotations={"readOnlyHint": False, "destructiveHint": False, "openWorldHint": False})
 async def create_dataset(query: str) -> dict:
     """Run one read-only SQL SELECT on journal_entries, categories, or bank_accounts and register its result."""
@@ -213,7 +239,7 @@ async def get_data_from_selection(selection_id: str) -> dict:
 async def assign_journal_category(selection_id: str, category: str) -> dict:
     """Assign an existing category by name or ID to the retained journal rows."""
     try:
-        return await asyncio.to_thread(data_selections.assign_journal_category, selection_id, category)
+        return await trace_write(data_selections.assign_journal_category, selection_id, category)
     except SelectionUpdateError as exc:
         raise ToolError(str(exc)) from exc
     except (KeyError, DeltaError, OSError, pa.ArrowException) as exc:
@@ -225,7 +251,7 @@ async def assign_journal_category(selection_id: str, category: str) -> dict:
 async def assign_journal_category_by_record_id(record_id: UUID, category: str) -> dict:
     """Assign one existing category by name or ID to the journal entry with this record ID."""
     try:
-        return await asyncio.to_thread(data_selections.assign_journal_category_by_record_id, record_id, category)
+        return await trace_write(data_selections.assign_journal_category_by_record_id, record_id, category)
     except SelectionUpdateError as exc:
         raise ToolError(str(exc)) from exc
     except (KeyError, DeltaError, OSError, pa.ArrowException) as exc:
@@ -237,7 +263,7 @@ async def assign_journal_category_by_record_id(record_id: UUID, category: str) -
 async def auto_categorize_journal_entries(selection_id: str) -> dict:
     """Apply published deterministic category rules to the saved journal selection."""
     try:
-        return await asyncio.to_thread(data_selections.auto_categorize_journal_entries, selection_id)
+        return await trace_write(data_selections.auto_categorize_journal_entries, selection_id)
     except SelectionUpdateError as exc:
         raise ToolError(str(exc)) from exc
     except (KeyError, ValueError, DeltaError, OSError, pa.ArrowException) as exc:
@@ -557,7 +583,7 @@ async def add_web_scrapping_data(
     """
 
     try:
-        result = await asyncio.to_thread(
+        result = await trace_write(
             _write_web_scraping_data,
             capture_time,
             data_type,
@@ -598,7 +624,7 @@ async def remove_web_scrapping_data() -> int:
     """
 
     try:
-        await asyncio.to_thread(
+        await trace_write(
             _remove_web_scraping_data
         )
 
@@ -919,7 +945,7 @@ async def save_chat_conversation_item(
     )
 
     try:
-        result = await asyncio.to_thread(
+        result = await trace_write(
             _write_chat_conversation_item,
             capture_time,
             session_id,
@@ -994,7 +1020,7 @@ def ensure_intents_collection() -> bool:
 async def create_intents_collection() -> dict:
     """Create the Milvus intents collection if it is missing. Leave an existing collection intact."""
     try:
-        created = await asyncio.to_thread(ensure_intents_collection)
+        created = await trace_write(ensure_intents_collection)
     except MilvusException as exc:
         logger.exception("Failed to ensure the Milvus intents collection exists")
         raise ToolError(f"Could not create the Milvus intents collection: {exc.message}") from exc
@@ -1015,7 +1041,7 @@ def remove_intents_collection() -> bool:
 async def drop_intents_collection() -> dict:
     """Permanently delete the Milvus intents collection and all stored utterances."""
     try:
-        dropped = await asyncio.to_thread(remove_intents_collection)
+        dropped = await trace_write(remove_intents_collection)
     except MilvusException as exc:
         logger.exception("Failed to drop the Milvus intents collection")
         raise ToolError(f"Could not drop the Milvus intents collection: {exc.message}") from exc
@@ -1124,7 +1150,7 @@ def load_intents_from_files() -> dict:
 async def load_intents() -> dict:
     """Embed configured intent JSON utterances and add missing examples to Milvus."""
     try:
-        return await asyncio.to_thread(load_intents_from_files)
+        return await trace_write(load_intents_from_files)
     except MilvusException as exc:
         logger.exception("Failed to load intent embeddings")
         raise ToolError(f"Could not load intent embeddings: {exc.message}") from exc

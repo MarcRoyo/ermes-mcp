@@ -21,7 +21,10 @@ from sqlglot import exp
 from category_rule_evaluator import load_rules, matching_categories
 
 
-TABLES = frozenset({"journal_entries", "categories", "bank_accounts"})
+TABLES = frozenset({
+    "journal_entries", "categories", "bank_accounts", "assets", "liabilities",
+    "investment_accounts", "managed_investment_accounts", "brokerage_investment_accounts",
+})
 JOURNAL_LIST_COLUMNS = (
     "operation_date", "description", "amount", "record_id", "import_id", "balance", "category_name",
 )
@@ -59,7 +62,7 @@ def validated_query(sql: str) -> tuple[exp.Select, set[str]]:
         )
         or query.find(exp.With, exp.Subquery, exp.Into, exp.SetOperation)
     ):
-        raise ValueError("SELECT may only use journal_entries, categories, and bank_accounts")
+        raise ValueError("SELECT references an unsupported financial table")
 
     for function in query.find_all(exp.Func):
         name = function.name.upper() if isinstance(function, exp.Anonymous) else function.sql_name()
