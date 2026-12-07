@@ -9,6 +9,7 @@ from jsonschema import Draft202012Validator
 from jsonschema.exceptions import ValidationError
 
 from bank_accounts import normalize_iban
+from financial_ids import asset_alias
 from patrimony_admin import FORMAT_CHECKER, finish_operation, plan_import, read_rows, write_operation
 
 
@@ -35,7 +36,9 @@ def prepare_records(kind: str, fields: dict, config: Path) -> tuple[dict, dict |
         document = {"assets": [fields]}
     elif kind == "bank":
         bank = dict(fields)
-        name = bank.pop("name", None)
+        asset_id = bank.pop("asset_id", None)
+        description = bank.pop("description", None)
+        alias = bank.pop("asset_alias", None)
         validate_config(config, "bank-accounts", {"schema_version": 1, "accounts": [bank]})
         bank = {key: value.strip() if isinstance(value, str) else value for key, value in bank.items()}
         bank["iban"] = normalize_iban(bank["iban"])
@@ -43,8 +46,11 @@ def prepare_records(kind: str, fields: dict, config: Path) -> tuple[dict, dict |
         for key in ("bic", "currency"):
             if key in bank:
                 bank[key] = bank[key].upper()
+        description = description or bank.get("alias") or bank["account_holder"]
         asset = {
-            "name": name or bank.get("alias") or bank["account_holder"],
+            "asset_id": asset_id,
+            "alias": alias or asset_alias(description),
+            "description": description,
             "asset_type": "bank_account",
             "status": "active" if bank["is_active"] else "inactive",
             "external_code": bank["iban"],
@@ -53,14 +59,14 @@ def prepare_records(kind: str, fields: dict, config: Path) -> tuple[dict, dict |
             asset["currency"] = bank["currency"]
         document = {"assets": [asset]}
     elif kind in {"managed", "brokerage"}:
-        asset = {key: fields.pop(key) for key in ("name", "status", "currency", "institution_id", "external_code") if key in fields}
-        asset.update(ref="asset", asset_type="investment_account")
+        asset = {key: fields.pop(key) for key in ("asset_id", "alias", "description", "status", "currency", "institution_id", "external_code") if key in fields}
+        asset["asset_type"] = "investment_account"
         asset.setdefault("status", "active")
         code = fields.get("account_code") or fields.get("brokerage_account_code")
         if code:
             asset.setdefault("external_code", code)
         account = {key: fields.pop(key) for key in ("account_code", "cash_account_asset_id") if key in fields}
-        account.update(ref="investment", asset_id="@asset", investment_account_type=kind)
+        account.update(ref="investment", asset_id=asset.get("asset_id"), investment_account_type=kind)
         document = {
             "assets": [asset],
             "investment_accounts": [account],
