@@ -22,7 +22,7 @@ from category_rule_evaluator import load_rules, matching_categories
 
 
 TABLES = frozenset({
-    "journal_entries", "categories", "bank_accounts", "assets", "liabilities",
+    "journal_entries", "categories", "bank_accounts", "assets", "liabilities", "intitutions",
     "investment_accounts", "managed_investment_accounts", "brokerage_investment_accounts",
 })
 JOURNAL_LIST_COLUMNS = (
