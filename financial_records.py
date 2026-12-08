@@ -1,5 +1,6 @@
 import json
 import os
+import re
 from datetime import datetime, timezone
 from decimal import Decimal
 from hashlib import sha256
@@ -13,10 +14,10 @@ from deltalake import DeltaTable
 from jsonschema import Draft202012Validator
 from jsonschema.exceptions import ValidationError
 
-from bank_accounts import normalize_iban
+from bank_accounts import ACCOUNT_SCHEMA, normalize_iban
 from financial_ids import asset_alias
 from patrimony_admin import (
-    FORMAT_CHECKER, SCHEMAS, TABLE_FIELDS, convert, finish_operation, plan_import, read_rows,
+    FORMAT_CHECKER, SCHEMAS, TABLE_FIELDS, convert, finish_operation, open_table, plan_import, read_rows,
     validate_investment_accounts, write_operation,
 )
 
@@ -48,13 +49,16 @@ def prepare_records(kind: str, fields: dict, config: Path) -> tuple[dict, dict |
         description = bank.pop("description", None)
         alias = bank.pop("asset_alias", None)
         validate_config(config, "bank-accounts", {"schema_version": 1, "accounts": [bank]})
+        bank["record_id"] = str(UUID(bank["record_id"]))
         bank = {key: value.strip() if isinstance(value, str) else value for key, value in bank.items()}
         bank["iban"] = normalize_iban(bank["iban"])
         bank.setdefault("is_active", True)
         for key in ("bic", "currency"):
             if key in bank:
                 bank[key] = bank[key].upper()
-        description = description or bank.get("alias") or bank["account_holder"]
+        if description is None:
+            label = bank.get("alias") or bank["account_holder"]
+            description = re.sub(r"[^A-Za-zÀ-ÖØ-öø-ÿ0-9 ]", " ", label).strip()[:150].rstrip() or "Compte bancari"
         asset = {
             "asset_id": asset_id,
             "alias": alias or asset_alias(description),
@@ -240,3 +244,91 @@ def edit_managed_records(versions: dict[str, str], changes: dict, *, save: bool 
         if save and rows:
             write_operation(root, pending, {"action": "update", "rows": rows})
     return {"saved" if save else "valid": True, "changed": bool(rows)}
+
+
+BANK_EDIT_FIELDS = {field.name for field in ACCOUNT_SCHEMA} - {"record_id", "last_journal_entry_balance"}
+
+
+def bank_snapshot(row: dict) -> dict:
+    fields = {key: row.get(key) for key in sorted(BANK_EDIT_FIELDS)}
+    version = sha256(json.dumps(fields, sort_keys=True).encode()).hexdigest()
+    return {"record_id": row["record_id"], "version": version, "fields": fields}
+
+
+def find_bank_records(targets: list[str]) -> dict:
+    if len(targets) != 1:
+        raise ValueError("Indica un sol compte bancari per editar.")
+    root = Path(os.environ["ERMES_FINANCIAL_DATA_ROOT"])
+    table = open_table(root, "bank_accounts")
+    identifier = targets[0].strip()
+    matches = [
+        row for row in (table.to_pyarrow_table().to_pylist() if table is not None else [])
+        if identifier.casefold() in {str(row.get(field) or "").casefold()
+                                    for field in ("record_id", "alias", "account_holder")}
+        or normalize_iban(identifier) == row["iban"]
+    ]
+    if len(matches) != 1:
+        return {"target": targets[0], "candidates": [
+            {"record_id": row["record_id"], "alias": row.get("alias") or row["account_holder"]}
+            for row in matches[:10]
+        ]}
+    return {"records": [bank_snapshot(matches[0])]}
+
+
+def edit_bank_record(versions: dict[str, str], changes: dict, *, save: bool = False) -> dict:
+    if len(versions) != 1 or not changes or changes.keys() - BANK_EDIT_FIELDS:
+        raise ValueError("Indica un compte bancari i els camps editables que vols canviar.")
+    record_id, expected = next(iter(versions.items()))
+    root = Path(os.environ["ERMES_FINANCIAL_DATA_ROOT"])
+    config = Path(os.environ["ERMES_FINANCIAL_CONFIG_ROOT"])
+    pending = root / ".patrimony-pending.json"
+    with (root / ".patrimony.lock").open("a") as patrimony_lock:
+        flock(patrimony_lock, LOCK_EX)
+        if pending.exists():
+            if not save:
+                raise ValueError("Hi ha una operació de patrimoni pendent.")
+            finish_operation(root, pending)
+        with (root / ".bank_accounts.lock").open("a") as bank_lock:
+            flock(bank_lock, LOCK_EX)
+            table = DeltaTable(str(root / "bank_accounts"))
+            accounts = table.to_pyarrow_table().to_pylist()
+            original = next((row for row in accounts if row["record_id"] == record_id), None)
+            if original is None:
+                raise ValueError("El compte bancari ja no existeix.")
+            current = bank_snapshot(original)
+            values = current["fields"] | changes
+            bank = {key: value for key, value in values.items() if value is not None}
+            bank["record_id"] = record_id
+            validate_config(config, "bank-accounts", {"schema_version": 1, "accounts": [bank]})
+            values.update({key: value.strip() for key, value in bank.items() if isinstance(value, str)})
+            values.pop("record_id")
+            values["iban"] = normalize_iban(values["iban"])
+            for key in ("bic", "currency"):
+                if values[key]:
+                    values[key] = values[key].upper()
+            values["is_active"] = values["is_active"] if values["is_active"] is not None else True
+            if any(row["record_id"] != record_id and normalize_iban(row["iban"]) == values["iban"]
+                   for row in accounts):
+                raise ValueError("Ja hi ha un altre compte bancari amb aquest IBAN.")
+            updated = {key: value for key, value in values.items() if value != current["fields"][key]}
+            if current["version"] != expected and (not save or updated):
+                raise ValueError("El compte ha canviat des que es va obrir l’esborrany. Torna a iniciar l’edició.")
+            if save and updated:
+                assets = []
+                for asset in read_rows(root)["assets"].values():
+                    if asset["asset_type"] != "bank_account" or asset["external_code"] != original["iban"]:
+                        continue
+                    linked = {
+                        field: updated[key] for key, field in (
+                            ("iban", "external_code"), ("currency", "currency"), ("is_active", "status"),
+                        ) if key in updated
+                    }
+                    if "status" in linked:
+                        linked["status"] = "active" if linked["status"] else "inactive"
+                    if linked:
+                        assets.append(asset | linked | {"updated_at": datetime.now(timezone.utc)})
+                write_operation(root, pending, {
+                    "action": "update", "bank_update": {"record_id": record_id, **updated},
+                    "rows": {"assets": assets} if assets else {},
+                }, bank_locked=True)
+    return {"saved" if save else "valid": True, "changed": bool(updated)}

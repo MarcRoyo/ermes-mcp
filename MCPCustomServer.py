@@ -20,7 +20,10 @@ from sqlglot.errors import SqlglotError
 from uuid import UUID
 
 from financial_datasets import DatasetRegistry, SelectionUpdateError
-from financial_records import edit_managed_records, find_managed_records, save_financial_record, validate_financial_record
+from financial_records import (
+    edit_bank_record, edit_managed_records, find_bank_records, find_managed_records,
+    save_financial_record, validate_financial_record,
+)
 from write_tracing import trace_write
 
 from fastmcp import FastMCP, Context
@@ -218,6 +221,42 @@ async def update_managed_investment_accounts(versions: dict[str, str], changes: 
     except (KeyError, DeltaError, OSError) as exc:
         logger.exception("Could not save managed account update")
         raise ToolError("No s'han pogut desar els canvis.") from exc
+
+
+@mcp.tool(annotations={"readOnlyHint": True, "openWorldHint": False})
+async def find_bank_accounts(targets: list[str]) -> dict:
+    """Resolve an existing bank account by ID, IBAN, alias or account holder."""
+    try:
+        return await asyncio.to_thread(find_bank_records, targets)
+    except (ValueError, ArithmeticError) as exc:
+        raise ToolError(str(exc)) from exc
+    except (KeyError, DeltaError, OSError) as exc:
+        logger.exception("Bank account operation failed: find_bank_accounts")
+        raise ToolError("No s’ha pogut completar l’operació del compte bancari.") from exc
+
+
+@mcp.tool(annotations={"readOnlyHint": True, "openWorldHint": False})
+async def check_bank_account_update(versions: dict[str, str], changes: dict) -> dict:
+    """Validate proposed bank account changes without saving."""
+    try:
+        return await asyncio.to_thread(edit_bank_record, versions, changes)
+    except (ValueError, ArithmeticError) as exc:
+        raise ToolError(str(exc)) from exc
+    except (KeyError, DeltaError, OSError) as exc:
+        logger.exception("Bank account operation failed: check_bank_account_update")
+        raise ToolError("No s’ha pogut completar l’operació del compte bancari.") from exc
+
+
+@mcp.tool(annotations={"destructiveHint": True, "openWorldHint": False})
+async def update_bank_account(versions: dict[str, str], changes: dict) -> dict:
+    """Save confirmed bank account changes."""
+    try:
+        return await trace_write(edit_bank_record, versions, changes, save=True)
+    except (ValueError, ArithmeticError) as exc:
+        raise ToolError(str(exc)) from exc
+    except (KeyError, DeltaError, OSError) as exc:
+        logger.exception("Bank account operation failed: update_bank_account")
+        raise ToolError("No s’ha pogut completar l’operació del compte bancari.") from exc
 
 
 @mcp.tool(annotations={"readOnlyHint": False, "destructiveHint": False, "openWorldHint": False})
