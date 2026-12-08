@@ -10,7 +10,7 @@ from uuid import UUID
 
 import pyarrow as pa
 
-from deltalake import DeltaTable
+from deltalake import DeltaTable, write_deltalake
 from jsonschema import Draft202012Validator
 from jsonschema.exceptions import ValidationError
 
@@ -111,6 +111,8 @@ def plan_financial_record(root: Path, document: dict, bank: dict | None) -> dict
 
 
 def validate_financial_record(kind: str, fields: dict) -> dict:
+    if kind == "institution":
+        return write_institution(fields, save=False)
     root = Path(os.environ["ERMES_FINANCIAL_DATA_ROOT"])
     config = Path(os.environ["ERMES_FINANCIAL_CONFIG_ROOT"])
     document, bank = prepare_records(kind, fields, config)
@@ -119,6 +121,8 @@ def validate_financial_record(kind: str, fields: dict) -> dict:
 
 
 def save_financial_record(kind: str, fields: dict) -> dict:
+    if kind == "institution":
+        return write_institution(fields, save=True)
     root = Path(os.environ["ERMES_FINANCIAL_DATA_ROOT"])
     config = Path(os.environ["ERMES_FINANCIAL_CONFIG_ROOT"])
     document, bank = prepare_records(kind, fields, config)
@@ -332,3 +336,75 @@ def edit_bank_record(versions: dict[str, str], changes: dict, *, save: bool = Fa
                     "rows": {"assets": assets} if assets else {},
                 }, bank_locked=True)
     return {"saved" if save else "valid": True, "changed": bool(updated)}
+
+
+INSTITUTION_TABLE = "intitutions"
+INSTITUTION_ID = "intitution_id"
+INSTITUTION_NAMES = ("short_name", "official_name")
+INSTITUTION_SCHEMA = pa.schema([
+    pa.field(field, pa.string(), nullable=False) for field in (INSTITUTION_ID, *INSTITUTION_NAMES)
+])
+
+
+def initialize_institutions(root: Path) -> None:
+    write_deltalake(str(root / INSTITUTION_TABLE), pa.Table.from_pylist([], schema=INSTITUTION_SCHEMA),
+                    mode="ignore")
+
+
+def institution_snapshot(row: dict) -> dict:
+    fields = {field: row[field] for field in INSTITUTION_NAMES}
+    version = sha256(json.dumps(fields, sort_keys=True).encode()).hexdigest()
+    return {INSTITUTION_ID: row[INSTITUTION_ID], "version": version, "fields": fields}
+
+
+def find_institutions(targets: list[str]) -> dict:
+    if len(targets) != 1:
+        raise ValueError("Indica una sola institució per editar.")
+    table = open_table(Path(os.environ["ERMES_FINANCIAL_DATA_ROOT"]), INSTITUTION_TABLE)
+    target = targets[0].strip().casefold()
+    matches = [
+        row for row in (table.to_pyarrow_table().to_pylist() if table is not None else [])
+        if target in {value.casefold() for value in row.values()}
+    ]
+    if len(matches) == 1:
+        return {"records": [institution_snapshot(matches[0])]}
+    return {"target": targets[0], "candidates": [
+        {INSTITUTION_ID: row[INSTITUTION_ID], "alias": row["short_name"]} for row in matches[:10]
+    ]}
+
+
+def write_institution(fields: dict, *, save: bool, versions: dict[str, str] | None = None) -> dict:
+    root = Path(os.environ["ERMES_FINANCIAL_DATA_ROOT"])
+    config = Path(os.environ["ERMES_FINANCIAL_CONFIG_ROOT"])
+    with (root / ".institutions.lock").open("a") as lock:
+        flock(lock, LOCK_EX)
+        table = open_table(root, INSTITUTION_TABLE)
+        existing = {
+            row[INSTITUTION_ID]: row for row in (table.to_pyarrow_table().to_pylist() if table is not None else [])
+        }
+        if versions is None:
+            row = fields
+        else:
+            if len(versions) != 1 or not fields or fields.keys() - set(INSTITUTION_NAMES):
+                raise ValueError("Indica una institució i els noms que vols modificar.")
+            key, version = next(iter(versions.items()))
+            if key not in existing:
+                raise ValueError("La institució ja no existeix.")
+            row = existing[key] | fields
+        validate_config(config, "institutions", {"schema_version": 1, INSTITUTION_TABLE: [row]})
+        row = {field: value.strip() for field, value in row.items()}
+        key = row[INSTITUTION_ID] = str(UUID(row[INSTITUTION_ID]))
+        changed = row != existing.get(key)
+        if changed and key in existing and (
+            versions is None or institution_snapshot(existing[key])["version"] != version
+        ):
+            raise ValueError("La institució ja existeix o ha canviat. Torna a obrir l’esborrany.")
+        if save and changed:
+            source = pa.Table.from_pylist([row], schema=INSTITUTION_SCHEMA)
+            if versions is None:
+                write_deltalake(str(root / INSTITUTION_TABLE), source, mode="append")
+            else:
+                (table.merge(source, f"target.{INSTITUTION_ID} = source.{INSTITUTION_ID}",
+                             source_alias="source", target_alias="target")
+                 .when_matched_update_all().execute())
+    return {"saved" if save else "valid": True, "changed": changed}

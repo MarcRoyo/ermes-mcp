@@ -21,7 +21,8 @@ from uuid import UUID
 
 from financial_datasets import DatasetRegistry, SelectionUpdateError
 from financial_records import (
-    edit_bank_record, edit_managed_records, find_bank_records, find_managed_records,
+    edit_bank_record, edit_managed_records, find_bank_records, find_institutions as lookup_institutions,
+    find_managed_records, write_institution,
     save_financial_record, validate_financial_record,
 )
 from write_tracing import trace_write
@@ -257,6 +258,42 @@ async def update_bank_account(versions: dict[str, str], changes: dict) -> dict:
     except (KeyError, DeltaError, OSError) as exc:
         logger.exception("Bank account operation failed: update_bank_account")
         raise ToolError("No s’ha pogut completar l’operació del compte bancari.") from exc
+
+
+@mcp.tool(annotations={"readOnlyHint": True, "openWorldHint": False})
+async def find_institutions(targets: list[str]) -> dict:
+    """Resolve an institution by ID or exact name."""
+    try:
+        return await asyncio.to_thread(lookup_institutions, targets)
+    except ValueError as exc:
+        raise ToolError(str(exc)) from exc
+    except (KeyError, DeltaError, OSError) as exc:
+        logger.exception("Institution operation failed: find_institutions")
+        raise ToolError("No s’ha pogut completar l’operació de la institució.") from exc
+
+
+@mcp.tool(annotations={"readOnlyHint": True, "openWorldHint": False})
+async def check_institution_update(versions: dict[str, str], changes: dict) -> dict:
+    """Validate an institution draft."""
+    try:
+        return await asyncio.to_thread(write_institution, changes, save=False, versions=versions)
+    except ValueError as exc:
+        raise ToolError(str(exc)) from exc
+    except (KeyError, DeltaError, OSError) as exc:
+        logger.exception("Institution operation failed: check_institution_update")
+        raise ToolError("No s’ha pogut completar l’operació de la institució.") from exc
+
+
+@mcp.tool(annotations={"destructiveHint": True, "openWorldHint": False})
+async def update_institution(versions: dict[str, str], changes: dict) -> dict:
+    """Save confirmed institution name changes."""
+    try:
+        return await trace_write(write_institution, changes, save=True, versions=versions)
+    except ValueError as exc:
+        raise ToolError(str(exc)) from exc
+    except (KeyError, DeltaError, OSError) as exc:
+        logger.exception("Institution operation failed: update_institution")
+        raise ToolError("No s’ha pogut completar l’operació de la institució.") from exc
 
 
 @mcp.tool(annotations={"readOnlyHint": False, "destructiveHint": False, "openWorldHint": False})
