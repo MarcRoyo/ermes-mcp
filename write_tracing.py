@@ -30,7 +30,7 @@ def _create_tracer() -> trace.Tracer:
 _tracer = _create_tracer()
 
 
-async def trace_write(operation, /, *args):
+async def trace_write(operation, /, *args, **kwargs):
     def run():
         name = f"mcp.write.{operation.__name__.lstrip('_')}"
         # Error messages and stack traces can contain the data being written.
@@ -38,7 +38,7 @@ async def trace_write(operation, /, *args):
             name, record_exception=False, set_status_on_exception=False
         ) as span:
             try:
-                result = operation(*args)
+                result = operation(*args, **kwargs)
             except Exception:
                 span.set_status(StatusCode.ERROR)
                 raise

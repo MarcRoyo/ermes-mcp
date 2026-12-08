@@ -20,7 +20,7 @@ from sqlglot.errors import SqlglotError
 from uuid import UUID
 
 from financial_datasets import DatasetRegistry, SelectionUpdateError
-from financial_records import save_financial_record, validate_financial_record
+from financial_records import edit_managed_records, find_managed_records, save_financial_record, validate_financial_record
 from write_tracing import trace_write
 
 from fastmcp import FastMCP, Context
@@ -182,6 +182,42 @@ async def create_financial_record(kind: str, fields: dict) -> dict:
     except (KeyError, DeltaError, OSError) as exc:
         logger.exception("Could not save financial record")
         raise ToolError("No s'han pogut desar les dades financeres.") from exc
+
+
+@mcp.tool(annotations={"readOnlyHint": True, "openWorldHint": False})
+async def find_managed_investment_accounts(targets: list[str]) -> dict:
+    """Resolve managed accounts by exact asset ID, alias, description or account code."""
+    try:
+        return await asyncio.to_thread(find_managed_records, targets)
+    except ValueError as exc:
+        raise ToolError(str(exc)) from exc
+    except (KeyError, DeltaError, OSError) as exc:
+        logger.exception("Could not find managed accounts")
+        raise ToolError("No s'han pogut consultar les carteres.") from exc
+
+
+@mcp.tool(annotations={"readOnlyHint": True, "openWorldHint": False})
+async def check_managed_investment_update(versions: dict[str, str], changes: dict) -> dict:
+    """Validate an update against the selected account snapshots without saving."""
+    try:
+        return await asyncio.to_thread(edit_managed_records, versions, changes)
+    except (ValueError, ArithmeticError) as exc:
+        raise ToolError(str(exc)) from exc
+    except (KeyError, DeltaError, OSError) as exc:
+        logger.exception("Could not validate managed account update")
+        raise ToolError("No s'han pogut validar els canvis.") from exc
+
+
+@mcp.tool(annotations={"destructiveHint": True, "openWorldHint": False})
+async def update_managed_investment_accounts(versions: dict[str, str], changes: dict) -> dict:
+    """Save confirmed field updates across the linked managed investment tables."""
+    try:
+        return await trace_write(edit_managed_records, versions, changes, save=True)
+    except (ValueError, ArithmeticError) as exc:
+        raise ToolError(str(exc)) from exc
+    except (KeyError, DeltaError, OSError) as exc:
+        logger.exception("Could not save managed account update")
+        raise ToolError("No s'han pogut desar els canvis.") from exc
 
 
 @mcp.tool(annotations={"readOnlyHint": False, "destructiveHint": False, "openWorldHint": False})
