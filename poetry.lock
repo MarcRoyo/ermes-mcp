@@ -2309,7 +2309,7 @@ files = [
 
 [package.dependencies]
 cachetools = ">=5.0.0"
-grpcio = {version = ">=1.75.1", markers = "python_version >= \"3.14\""}
+grpcio = {version = ">=1.66.2,!=1.68.0,!=1.68.1,!=1.69.0,!=1.70.0,!=1.70.1,!=1.71.0,!=1.72.1,!=1.73.0", markers = "python_version < \"3.14\""}
 orjson = ">=3.10.15"
 pandas = ">=1.2.4"
 protobuf = ">=5.27.2"
@@ -3608,5 +3608,5 @@ dev = ["pytest", "setuptools"]
 
 [metadata]
 lock-version = "2.1"
-python-versions = ">=3.14,<3.15"
-content-hash = "5f8211c54f52431a2d9c3c7d83092e371955c956c07a9ebd6611ae8e705f2ac9"
+python-versions = ">=3.13,<3.14"
+content-hash = "1813e8a529109dfca4ced8b4d13cfa2ad180281fe52ae88adf85f28879e23a4b"

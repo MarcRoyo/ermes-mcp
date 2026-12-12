@@ -1,7 +1,6 @@
 # syntax=docker/dockerfile:1
-FROM python:3.14-slim AS builder
+FROM python:3.13-slim AS builder
 
-# pandas 2.3.2 needs a source build on CPython 3.14 Linux x86-64.
 RUN apt-get update && apt-get install -y --no-install-recommends build-essential \
     && rm -rf /var/lib/apt/lists/*
 
@@ -17,7 +16,7 @@ RUN --mount=type=cache,target=/root/.cache/pip \
     --mount=type=cache,target=/root/.cache/pypoetry \
     poetry install --only main --no-root
 
-FROM python:3.14-slim AS runtime
+FROM python:3.13-slim AS runtime
 
 RUN apt-get update && apt-get install -y --no-install-recommends libstdc++6 libgomp1 \
     && rm -rf /var/lib/apt/lists/*

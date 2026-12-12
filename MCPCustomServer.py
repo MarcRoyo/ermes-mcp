@@ -627,7 +627,7 @@ def _write_web_scraping_data(
     Blocking Delta write executed outside the asyncio event loop.
 
     PyArrow is used directly; pandas is deliberately not used because
-    pandas 2.3.2 crashes in this Python 3.14 image while handling datetime
+    pandas 2.3.2 crashed in the Python 3.14 image while handling datetime
     arrays.
     """
 
@@ -968,8 +968,8 @@ def _write_chat_conversation_item(
     """
     Blocking Delta write using PyArrow directly.
 
-    This intentionally avoids pandas. The Python 3.14 MCP image currently
-    contains pandas 2.3.2, which was observed to segfault while constructing
+    This intentionally avoids pandas. In the Python 3.14 MCP image,
+    pandas 2.3.2 was observed to segfault while constructing
     a timezone-aware datetime DataFrame.
     """
 
