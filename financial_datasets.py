@@ -80,7 +80,7 @@ def read_table(delta: DeltaTable, name: str) -> pa.Table:
             if column not in table.column_names:
                 table = table.append_column(column, pa.nulls(table.num_rows, type=pa.string()))
     if name == "bank_accounts":
-        for column in ("asset_id", "institution_id", "last_journal_entry_balance"):
+        for column in ("asset_id", "last_journal_entry_balance"):
             if column not in table.column_names:
                 table = table.append_column(column, pa.nulls(table.num_rows, type=ACCOUNT_SCHEMA.field(column).type))
     return table

@@ -14,9 +14,9 @@ from jsonschema import Draft202012Validator
 from jsonschema.exceptions import ValidationError
 
 from bank_accounts import ACCOUNT_SCHEMA, normalize_iban
-from bank_accounts_admin import BANK_ASSET_FIELDS, bank_asset, validate_bank_institution
+from bank_accounts_admin import BANK_ASSET_FIELDS, bank_asset
 from patrimony_admin import (
-    FORMAT_CHECKER, SCHEMAS, TABLE_FIELDS, convert, finish_operation, open_table, plan_import, read_rows,
+    FORMAT_CHECKER, SCHEMAS, TABLE_FIELDS, sync_institution, convert, finish_operation, open_table, plan_import, read_rows,
     validate_investment_accounts, write_operation,
 )
 
@@ -54,8 +54,6 @@ def prepare_records(kind: str, fields: dict, config: Path) -> tuple[dict, dict |
         for key in ("bic", "currency"):
             if key in bank:
                 bank[key] = bank[key].upper()
-        if "institution_id" in bank:
-            bank["institution_id"] = str(UUID(bank["institution_id"]))
         asset = bank_asset(bank, asset_fields, asset_id)
         bank["asset_id"] = asset_id
         document = {"assets": [asset]}
@@ -84,7 +82,6 @@ def prepare_records(kind: str, fields: dict, config: Path) -> tuple[dict, dict |
 def plan_financial_record(root: Path, document: dict, bank: dict | None) -> dict:
     existing = read_rows(root)
     if bank is not None:
-        validate_bank_institution(root, bank.get("institution_id"))
         table = open_table(root, "bank_accounts")
         if table is not None:
             for row in table.to_pyarrow_table().to_pylist():
@@ -128,12 +125,16 @@ def save_financial_record(kind: str, fields: dict) -> dict:
     return {"saved": True}
 
 
-MANAGED_TABLES = ("assets", "investment_accounts", "managed_investment_accounts")
-FIXED_FIELDS = {"asset_id", "investment_account_id", "asset_type", "investment_account_type"}
+def investment_tables(brokerage: bool) -> tuple[str, str, str]:
+    subtype = "brokerage" if brokerage else "managed"
+    return "assets", "investment_accounts", f"{subtype}_investment_accounts"
 
 
-def managed_records(existing: dict):
-    assets, accounts, managed = (existing[name] for name in MANAGED_TABLES)
+FIXED_FIELDS = {"institution_short_name", "asset_id", "investment_account_id", "asset_type", "investment_account_type"}
+
+
+def managed_records(existing: dict, brokerage: bool = False):
+    assets, accounts, managed = (existing[name] for name in investment_tables(brokerage))
     for subtype in managed.values():
         account = accounts[subtype["investment_account_id"]]
         yield assets[account["asset_id"]], account, subtype
@@ -143,20 +144,20 @@ def managed_snapshot(record: tuple) -> dict:
     asset, account, subtype = record
     fields = {
         field: row[field]
-        for name, row in zip(MANAGED_TABLES, record, strict=True)
+        for name, row in zip(investment_tables(account["investment_account_type"] == "brokerage"), record, strict=True)
         for field, _ in TABLE_FIELDS[name][1]
     }
     version = sha256(json.dumps(record, sort_keys=True, default=str).encode()).hexdigest()
     return json.loads(json.dumps({"asset_id": asset["asset_id"], "version": version, "fields": fields}, default=str))
 
 
-def find_managed_records(targets: list[str]) -> dict:
+def find_managed_records(targets: list[str], brokerage: bool = False) -> dict:
     root = Path(os.environ["ERMES_FINANCIAL_DATA_ROOT"])
     with (root / ".patrimony.lock").open("a") as lock:
         flock(lock, LOCK_EX)
         if (root / ".patrimony-pending.json").exists():
             raise ValueError("Hi ha una operació de patrimoni pendent.")
-        records = list(managed_records(read_rows(root)))
+        records = list(managed_records(read_rows(root), brokerage))
         selected = {}
         for target in targets:
             identifier = target.strip().casefold()
@@ -179,12 +180,15 @@ def find_managed_records(targets: list[str]) -> dict:
     return {"records": list(selected.values())}
 
 
-def edit_managed_records(versions: dict[str, str], changes: dict, *, save: bool = False) -> dict:
+def edit_managed_records(versions: dict[str, str], changes: dict, *, save: bool = False, brokerage: bool = False) -> dict:
     if not versions or not changes:
         raise ValueError("Indica almenys una cartera i un camp per modificar.")
+    tables = investment_tables(brokerage)
     editable = {
-        field for name in MANAGED_TABLES for field, _ in TABLE_FIELDS[name][1]
+        field for name in tables for field, _ in TABLE_FIELDS[name][1]
     } - FIXED_FIELDS
+    if brokerage:
+        editable = {"institution_id"}
     if unknown := changes.keys() - editable:
         raise ValueError(f"Camps que no es poden modificar: {', '.join(sorted(unknown))}.")
     numeric_changes = json.loads(json.dumps(changes, allow_nan=False), parse_float=Decimal)
@@ -198,7 +202,7 @@ def edit_managed_records(versions: dict[str, str], changes: dict, *, save: bool 
                 raise ValueError("Hi ha una operació de patrimoni pendent.")
             finish_operation(root, pending)
         existing = read_rows(root)
-        records = {record[0]["asset_id"]: record for record in managed_records(existing)}
+        records = {record[0]["asset_id"]: record for record in managed_records(existing, brokerage)}
         rows = {}
         for asset_id, expected in versions.items():
             record = records.get(asset_id)
@@ -207,11 +211,13 @@ def edit_managed_records(versions: dict[str, str], changes: dict, *, save: bool 
             stale = managed_snapshot(record)["version"] != expected
             if stale and not save:
                 raise ValueError("La cartera ha canviat des que es va obrir l’esborrany. Torna a iniciar l’edició.")
-            for name, original in zip(MANAGED_TABLES, record, strict=True):
+            for name, original in zip(tables, record, strict=True):
                 key, columns = TABLE_FIELDS[name]
                 values = {
                     field: numeric_changes.get(field, original[field]) for field, _ in columns
                 }
+                if name == "assets":
+                    sync_institution(values, existing["intitutions"])
                 fields = {
                     field: value.isoformat() if isinstance(value, datetime) else value
                     for field, value in values.items() if value is not None
@@ -247,6 +253,7 @@ BANK_ASSET_EDIT_FIELDS = {field: "alias" if field == "asset_alias" else field fo
 
 def bank_snapshot(row: dict, asset: dict) -> dict:
     fields = {key: row.get(key) for key in sorted(BANK_EDIT_FIELDS)}
+    fields["asset_id"] = row.get("asset_id")
     fields.update({key: asset.get(column) for key, column in BANK_ASSET_EDIT_FIELDS.items()})
     version = sha256(json.dumps(fields, sort_keys=True).encode()).hexdigest()
     return {"record_id": row["record_id"], "version": version, "fields": fields}
@@ -257,11 +264,13 @@ def find_bank_records(targets: list[str]) -> dict:
         raise ValueError("Indica un sol compte bancari per editar.")
     root = Path(os.environ["ERMES_FINANCIAL_DATA_ROOT"])
     table = open_table(root, "bank_accounts")
+    assets = read_rows(root)["assets"]
     identifier = targets[0].strip()
     matches = [
         row for row in (table.to_pyarrow_table().to_pylist() if table is not None else [])
         if identifier.casefold() in {str(row.get(field) or "").casefold()
-                                    for field in ("record_id", "alias", "account_holder")}
+                                    for field in ("record_id", "asset_id", "alias", "account_holder")}
+        or identifier.casefold() == assets.get(row.get("asset_id"), {}).get("alias", "").casefold()
         or normalize_iban(identifier) == row["iban"]
     ]
     if len(matches) != 1:
@@ -269,7 +278,7 @@ def find_bank_records(targets: list[str]) -> dict:
             {"record_id": row["record_id"], "alias": row.get("alias") or row["account_holder"]}
             for row in matches[:10]
         ]}
-    asset = read_rows(root)["assets"].get(matches[0].get("asset_id"), {})
+    asset = assets.get(matches[0].get("asset_id"), {})
     return {"records": [bank_snapshot(matches[0], asset)]}
 
 
@@ -293,7 +302,8 @@ def edit_bank_record(versions: dict[str, str], changes: dict, *, save: bool = Fa
             original = next((row for row in accounts if row["record_id"] == record_id), None)
             if original is None:
                 raise ValueError("El compte bancari ja no existeix.")
-            asset = read_rows(root)["assets"].get(original.get("asset_id"))
+            existing = read_rows(root)
+            asset = existing["assets"].get(original.get("asset_id"))
             if asset is None or asset["asset_type"] != "bank_account":
                 raise ValueError("Vincula el compte amb el seu actiu abans d’editar-lo.")
             current = bank_snapshot(original, asset)
@@ -306,9 +316,6 @@ def edit_bank_record(versions: dict[str, str], changes: dict, *, save: bool = Fa
             for key in ("bic", "currency"):
                 if values[key]:
                     values[key] = values[key].upper()
-            if values["institution_id"]:
-                values["institution_id"] = str(UUID(values["institution_id"]))
-            validate_bank_institution(root, values["institution_id"])
             if values["is_active"] is None:
                 values["is_active"] = True
             if any(row["record_id"] != record_id and normalize_iban(row["iban"]) == values["iban"]
@@ -317,7 +324,8 @@ def edit_bank_record(versions: dict[str, str], changes: dict, *, save: bool = Fa
             updated = {key: value for key, value in values.items() if value != original.get(key)}
             asset_values = asset | {column: changes[field] for field, column in BANK_ASSET_EDIT_FIELDS.items()
                                     if field in changes}
-            asset_values.update(currency=values["currency"], institution_id=values["institution_id"])
+            asset_values["currency"] = values["currency"]
+            sync_institution(asset_values, existing["intitutions"])
             if "is_active" in updated and "status" not in changes:
                 asset_values["status"] = "active" if values["is_active"] else "inactive"
             if "iban" in updated and "external_code" not in changes and asset["external_code"] == original["iban"]:
@@ -379,8 +387,9 @@ def find_institutions(targets: list[str]) -> dict:
 def write_institution(fields: dict, *, save: bool, versions: dict[str, str] | None = None) -> dict:
     root = Path(os.environ["ERMES_FINANCIAL_DATA_ROOT"])
     config = Path(os.environ["ERMES_FINANCIAL_CONFIG_ROOT"])
-    with (root / ".institutions.lock").open("a") as lock:
+    with (root / ".patrimony.lock").open("a") as patrimony, (root / ".institutions.lock").open("a") as lock:
         flock(lock, LOCK_EX)
+        flock(patrimony, LOCK_EX)
         table = open_table(root, INSTITUTION_TABLE)
         existing = {
             row[INSTITUTION_ID]: row for row in (table.to_pyarrow_table().to_pylist() if table is not None else [])
@@ -410,4 +419,11 @@ def write_institution(fields: dict, *, save: bool, versions: dict[str, str] | No
                 (table.merge(source, f"target.{INSTITUTION_ID} = source.{INSTITUTION_ID}",
                              source_alias="source", target_alias="target")
                  .when_matched_update_all().execute())
+        if save and versions is not None:
+            assets = open_table(root, "assets")
+            if assets is not None:
+                assets.update(
+                    predicate=f"institution_id = '{row[INSTITUTION_ID]}'",
+                    new_values={"institution_short_name": row["short_name"]},
+                )
     return {"saved" if save else "valid": True, "changed": changed}

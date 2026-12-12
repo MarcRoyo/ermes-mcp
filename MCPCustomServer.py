@@ -189,10 +189,10 @@ async def create_financial_record(kind: str, fields: dict) -> dict:
 
 
 @mcp.tool(annotations={"readOnlyHint": True, "openWorldHint": False})
-async def find_managed_investment_accounts(targets: list[str]) -> dict:
-    """Resolve managed accounts by exact asset ID, alias, description or account code."""
+async def find_managed_investment_accounts(targets: list[str], brokerage: bool = False) -> dict:
+    """Resolve managed or brokerage accounts by exact asset ID, alias, description or account code."""
     try:
-        return await asyncio.to_thread(find_managed_records, targets)
+        return await asyncio.to_thread(find_managed_records, targets, brokerage)
     except ValueError as exc:
         raise ToolError(str(exc)) from exc
     except (KeyError, DeltaError, OSError) as exc:
@@ -201,10 +201,10 @@ async def find_managed_investment_accounts(targets: list[str]) -> dict:
 
 
 @mcp.tool(annotations={"readOnlyHint": True, "openWorldHint": False})
-async def check_managed_investment_update(versions: dict[str, str], changes: dict) -> dict:
+async def check_managed_investment_update(versions: dict[str, str], changes: dict, brokerage: bool = False) -> dict:
     """Validate an update against the selected account snapshots without saving."""
     try:
-        return await asyncio.to_thread(edit_managed_records, versions, changes)
+        return await asyncio.to_thread(edit_managed_records, versions, changes, brokerage=brokerage)
     except (ValueError, ArithmeticError) as exc:
         raise ToolError(str(exc)) from exc
     except (KeyError, DeltaError, OSError) as exc:
@@ -213,10 +213,10 @@ async def check_managed_investment_update(versions: dict[str, str], changes: dic
 
 
 @mcp.tool(annotations={"destructiveHint": True, "openWorldHint": False})
-async def update_managed_investment_accounts(versions: dict[str, str], changes: dict) -> dict:
-    """Save confirmed field updates across the linked managed investment tables."""
+async def update_managed_investment_accounts(versions: dict[str, str], changes: dict, brokerage: bool = False) -> dict:
+    """Save confirmed field updates across the linked investment tables."""
     try:
-        return await trace_write(edit_managed_records, versions, changes, save=True)
+        return await trace_write(edit_managed_records, versions, changes, brokerage=brokerage, save=True)
     except (ValueError, ArithmeticError) as exc:
         raise ToolError(str(exc)) from exc
     except (KeyError, DeltaError, OSError) as exc:
