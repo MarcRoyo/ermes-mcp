@@ -19,6 +19,8 @@ from deltalake.exceptions import TableNotFoundError
 from sqlglot import exp
 
 from category_rule_evaluator import load_rules, matching_categories
+from bank_accounts import ACCOUNT_SCHEMA
+from patrimony_admin import SCHEMAS
 
 
 TABLES = frozenset({
@@ -77,6 +79,10 @@ def read_table(delta: DeltaTable, name: str) -> pa.Table:
         for column in ("category_id", "category_name", "record_id", "import_id"):
             if column not in table.column_names:
                 table = table.append_column(column, pa.nulls(table.num_rows, type=pa.string()))
+    if name == "bank_accounts":
+        for column in ("asset_id", "institution_id", "last_journal_entry_balance"):
+            if column not in table.column_names:
+                table = table.append_column(column, pa.nulls(table.num_rows, type=ACCOUNT_SCHEMA.field(column).type))
     return table
 
 
@@ -138,8 +144,14 @@ class DatasetRegistry:
         })) as connection:
             for name in sources:
                 if selected_rows is None:
-                    delta = DeltaTable(str(root / name))
-                    table = read_table(delta, name)
+                    try:
+                        delta = DeltaTable(str(root / name))
+                    except TableNotFoundError:
+                        if name != "assets" or "bank_accounts" not in sources:
+                            raise
+                        table = pa.Table.from_pylist([], schema=SCHEMAS["assets"])
+                    else:
+                        table = read_table(delta, name)
                 else:
                     table = selected_rows
                 if track_rows:
