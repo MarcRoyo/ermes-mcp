@@ -44,18 +44,17 @@ def prepare_records(kind: str, fields: dict, config: Path) -> tuple[dict, dict |
         document = {"assets": [fields]}
     elif kind == "bank":
         bank = dict(fields)
-        asset_id = bank.pop("asset_id", None)
         asset_fields = {key: bank.pop(key) for key in BANK_ASSET_FIELDS if key in bank}
         validate_config(config, "bank-accounts", {"schema_version": 1, "accounts": [bank]})
-        bank["record_id"] = str(UUID(bank["record_id"]))
+        bank["bank_account_id"] = str(UUID(bank["bank_account_id"]))
         bank = {key: value.strip() if isinstance(value, str) else value for key, value in bank.items()}
         bank["iban"] = normalize_iban(bank["iban"])
         bank.setdefault("is_active", True)
         for key in ("bic", "currency"):
             if key in bank:
                 bank[key] = bank[key].upper()
-        asset = bank_asset(bank, asset_fields, asset_id)
-        bank["asset_id"] = asset_id
+        bank["asset_id"] = str(UUID(bank["asset_id"]))
+        asset = bank_asset(bank, asset_fields, bank["asset_id"])
         document = {"assets": [asset]}
     elif kind in {"managed", "brokerage"}:
         asset = {key: fields.pop(key) for key in ("asset_id", "alias", "description", "status", "currency", "institution_id", "external_code") if key in fields}
@@ -87,7 +86,7 @@ def plan_financial_record(root: Path, document: dict, bank: dict | None) -> dict
             for row in table.to_pyarrow_table().to_pylist():
                 if (
                     normalize_iban(row["iban"]) == bank["iban"]
-                    or row["record_id"] == bank["record_id"]
+                    or row["bank_account_id"] == bank["bank_account_id"]
                     or row.get("asset_id") == bank["asset_id"]
                 ) and any(row.get(key) != value for key, value in bank.items()):
                     raise ValueError("Ja hi ha un compte bancari amb aquest IBAN, identificador o actiu i dades diferents.")
@@ -247,16 +246,15 @@ def edit_managed_records(versions: dict[str, str], changes: dict, *, save: bool 
     return {"saved" if save else "valid": True, "changed": bool(rows)}
 
 
-BANK_EDIT_FIELDS = {field.name for field in ACCOUNT_SCHEMA} - {"record_id", "asset_id", "last_journal_entry_balance"}
-BANK_ASSET_EDIT_FIELDS = {field: "alias" if field == "asset_alias" else field for field in BANK_ASSET_FIELDS}
+BANK_EDIT_FIELDS = {field.name for field in ACCOUNT_SCHEMA} - {"bank_account_id", "asset_id", "last_journal_entry_balance"}
 
 
 def bank_snapshot(row: dict, asset: dict) -> dict:
     fields = {key: row.get(key) for key in sorted(BANK_EDIT_FIELDS)}
     fields["asset_id"] = row.get("asset_id")
-    fields.update({key: asset.get(column) for key, column in BANK_ASSET_EDIT_FIELDS.items()})
+    fields.update({key: asset.get(key) for key in BANK_ASSET_FIELDS})
     version = sha256(json.dumps(fields, sort_keys=True).encode()).hexdigest()
-    return {"record_id": row["record_id"], "version": version, "fields": fields}
+    return {"bank_account_id": row["bank_account_id"], "version": version, "fields": fields}
 
 
 def find_bank_records(targets: list[str]) -> dict:
@@ -269,13 +267,13 @@ def find_bank_records(targets: list[str]) -> dict:
     matches = [
         row for row in (table.to_pyarrow_table().to_pylist() if table is not None else [])
         if identifier.casefold() in {str(row.get(field) or "").casefold()
-                                    for field in ("record_id", "asset_id", "alias", "account_holder")}
+                                    for field in ("bank_account_id", "asset_id", "account_holder")}
         or identifier.casefold() == assets.get(row.get("asset_id"), {}).get("alias", "").casefold()
         or normalize_iban(identifier) == row["iban"]
     ]
     if len(matches) != 1:
         return {"target": targets[0], "candidates": [
-            {"record_id": row["record_id"], "alias": row.get("alias") or row["account_holder"]}
+            {"bank_account_id": row["bank_account_id"], "alias": assets.get(row["asset_id"], {}).get("alias") or row["account_holder"]}
             for row in matches[:10]
         ]}
     asset = assets.get(matches[0].get("asset_id"), {})
@@ -283,9 +281,9 @@ def find_bank_records(targets: list[str]) -> dict:
 
 
 def edit_bank_record(versions: dict[str, str], changes: dict, *, save: bool = False) -> dict:
-    if len(versions) != 1 or not changes or changes.keys() - (BANK_EDIT_FIELDS | BANK_ASSET_EDIT_FIELDS.keys()):
+    if len(versions) != 1 or not changes or changes.keys() - (BANK_EDIT_FIELDS | set(BANK_ASSET_FIELDS)):
         raise ValueError("Indica un compte bancari i els camps editables que vols canviar.")
-    record_id, expected = next(iter(versions.items()))
+    bank_account_id, expected = next(iter(versions.items()))
     root = Path(os.environ["ERMES_FINANCIAL_DATA_ROOT"])
     config = Path(os.environ["ERMES_FINANCIAL_CONFIG_ROOT"])
     pending = root / ".patrimony-pending.json"
@@ -299,7 +297,7 @@ def edit_bank_record(versions: dict[str, str], changes: dict, *, save: bool = Fa
             flock(bank_lock, LOCK_EX)
             table = DeltaTable(str(root / "bank_accounts"))
             accounts = table.to_pyarrow_table().to_pylist()
-            original = next((row for row in accounts if row["record_id"] == record_id), None)
+            original = next((row for row in accounts if row["bank_account_id"] == bank_account_id), None)
             if original is None:
                 raise ValueError("El compte bancari ja no existeix.")
             existing = read_rows(root)
@@ -309,21 +307,20 @@ def edit_bank_record(versions: dict[str, str], changes: dict, *, save: bool = Fa
             current = bank_snapshot(original, asset)
             values = {key: changes.get(key, original.get(key)) for key in BANK_EDIT_FIELDS}
             bank = {key: value for key, value in values.items() if value is not None}
-            bank["record_id"] = record_id
+            bank.update(bank_account_id=bank_account_id, asset_id=original["asset_id"])
             validate_config(config, "bank-accounts", {"schema_version": 1, "accounts": [bank]})
-            values.update({key: value.strip() for key, value in bank.items() if key != "record_id" and isinstance(value, str)})
+            values.update({key: value.strip() for key, value in bank.items() if key in BANK_EDIT_FIELDS and isinstance(value, str)})
             values["iban"] = normalize_iban(values["iban"])
             for key in ("bic", "currency"):
                 if values[key]:
                     values[key] = values[key].upper()
             if values["is_active"] is None:
                 values["is_active"] = True
-            if any(row["record_id"] != record_id and normalize_iban(row["iban"]) == values["iban"]
+            if any(row["bank_account_id"] != bank_account_id and normalize_iban(row["iban"]) == values["iban"]
                    for row in accounts):
                 raise ValueError("Ja hi ha un altre compte bancari amb aquest IBAN.")
             updated = {key: value for key, value in values.items() if value != original.get(key)}
-            asset_values = asset | {column: changes[field] for field, column in BANK_ASSET_EDIT_FIELDS.items()
-                                    if field in changes}
+            asset_values = asset | {key: changes[key] for key in BANK_ASSET_FIELDS if key in changes}
             asset_values["currency"] = values["currency"]
             sync_institution(asset_values, existing["intitutions"])
             if "is_active" in updated and "status" not in changes:
@@ -343,7 +340,7 @@ def edit_bank_record(versions: dict[str, str], changes: dict, *, save: bool = Fa
                 if asset_changed:
                     asset_values["updated_at"] = datetime.now(timezone.utc)
                 write_operation(root, pending, {
-                    "action": "update", "bank_update": {"record_id": record_id, **updated} if updated else None,
+                    "action": "update", "bank_update": {"bank_account_id": bank_account_id, **updated} if updated else None,
                     "rows": {"assets": [asset_values]} if asset_changed else {},
                 }, bank_locked=True)
     return {"saved" if save else "valid": True, "changed": changed}
