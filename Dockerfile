@@ -1,51 +1,39 @@
-FROM python:3.14-slim
+# syntax=docker/dockerfile:1
+FROM python:3.14-slim AS builder
 
-# Install system dependencies
-RUN apt-get update && apt-get install -y \
-        build-essential \
-        autoconf \
-        automake \
-        libtool \
-        pkg-config \
-        git \
-        cmake \
-        ffmpeg \
+# pandas 2.3.2 needs a source build on CPython 3.14 Linux x86-64.
+RUN apt-get update && apt-get install -y --no-install-recommends build-essential \
     && rm -rf /var/lib/apt/lists/*
 
-# Upgrade pip and install Poetry
-RUN pip install --no-cache-dir --upgrade pip \
-    && pip install --no-cache-dir poetry
-
-# Create non-root application user
-RUN useradd -m -u 1000 user
-
-ENV HOME=/home/user \
-    PATH=/home/user/.local/bin:/home/user/app/.venv/bin:$PATH \
-    POETRY_NO_INTERACTION=1 \
-    POETRY_VIRTUALENVS_IN_PROJECT=true
+RUN --mount=type=cache,target=/root/.cache/pip \
+    pip install poetry==2.5.1
 
 WORKDIR /home/user/app
+ENV POETRY_VIRTUALENVS_IN_PROJECT=true \
+    POETRY_NO_INTERACTION=1
 
-# Create application directories and assign ownership
-RUN mkdir -p \
-        /home/user/app/data \
-        /home/user/app/cache \
-    && chown -R user:user /home/user/app
+COPY pyproject.toml poetry.lock ./
+RUN --mount=type=cache,target=/root/.cache/pip \
+    --mount=type=cache,target=/root/.cache/pypoetry \
+    poetry install --only main --no-root
 
-USER user
+FROM python:3.14-slim AS runtime
 
-# Copy dependency files first to improve Docker layer caching
-COPY --chown=user:user pyproject.toml poetry.lock ./
+RUN apt-get update && apt-get install -y --no-install-recommends libstdc++6 libgomp1 \
+    && rm -rf /var/lib/apt/lists/*
 
-# Install runtime dependencies
-RUN poetry install \
-    --only main \
-    --no-root
+RUN useradd -m -u 1000 user
+ENV HOME=/home/user \
+    PATH=/home/user/app/.venv/bin:$PATH
 
-# Copy application source
-COPY --chown=user:user . .
+WORKDIR /home/user/app
+RUN mkdir -p data cache delta_data && chown user:user . data cache delta_data
+
+COPY --from=builder /home/user/app/.venv ./.venv
+COPY --chown=user:user *.py ./
 COPY --from=financial --chown=user:user patrimony_admin.py financial_ids.py bank_accounts.py bank_accounts_admin.py ./
 
+USER user
 EXPOSE 8182
 
 CMD ["python", "-u", "MCPCustomServer.py"]

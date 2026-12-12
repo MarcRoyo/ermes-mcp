@@ -32,3 +32,9 @@ tasks:
           echo "poetry.lock is up to date."
         fi
       - poetry check
+
+  docker:disk:
+    desc: Show Docker disk usage and BuildKit cache usage
+    cmds:
+      - docker system df -v
+      - docker buildx du
