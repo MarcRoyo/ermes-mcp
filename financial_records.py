@@ -49,7 +49,6 @@ def prepare_records(kind: str, fields: dict, config: Path) -> tuple[dict, dict |
         bank["bank_account_id"] = str(UUID(bank["bank_account_id"]))
         bank = {key: value.strip() if isinstance(value, str) else value for key, value in bank.items()}
         bank["iban"] = normalize_iban(bank["iban"])
-        bank.setdefault("is_active", True)
         for key in ("bic", "currency"):
             if key in bank:
                 bank[key] = bank[key].upper()
@@ -314,8 +313,6 @@ def edit_bank_record(versions: dict[str, str], changes: dict, *, save: bool = Fa
             for key in ("bic", "currency"):
                 if values[key]:
                     values[key] = values[key].upper()
-            if values["is_active"] is None:
-                values["is_active"] = True
             if any(row["bank_account_id"] != bank_account_id and normalize_iban(row["iban"]) == values["iban"]
                    for row in accounts):
                 raise ValueError("Ja hi ha un altre compte bancari amb aquest IBAN.")
@@ -323,8 +320,6 @@ def edit_bank_record(versions: dict[str, str], changes: dict, *, save: bool = Fa
             asset_values = asset | {key: changes[key] for key in BANK_ASSET_FIELDS if key in changes}
             asset_values["currency"] = values["currency"]
             sync_institution(asset_values, existing["intitutions"])
-            if "is_active" in updated and "status" not in changes:
-                asset_values["status"] = "active" if values["is_active"] else "inactive"
             if "iban" in updated and "external_code" not in changes and asset["external_code"] == original["iban"]:
                 asset_values["external_code"] = values["iban"]
             asset_document = {key: value for key, value in asset_values.items()

@@ -24,7 +24,7 @@ from patrimony_admin import SCHEMAS
 
 
 TABLES = frozenset({
-    "journal_entries", "categories", "bank_accounts", "assets", "liabilities", "intitutions",
+    "journal_entries", "categories", "bank_accounts", "financial_goals", "assets", "liabilities", "intitutions",
     "investment_accounts", "managed_investment_accounts", "brokerage_investment_accounts",
 })
 JOURNAL_LIST_COLUMNS = (
