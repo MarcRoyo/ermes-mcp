@@ -1,3 +1,5 @@
+import os
+import requests
 import asyncio
 import base64
 import json
@@ -536,6 +538,7 @@ def build_subject_response(
     text: str = "",
     routing_status: str = "ok",
     reason: str | None = None,
+    similarity: float | None = None,
 ) -> dict:
     """
     Build the standard intent-classification response.
@@ -555,6 +558,10 @@ def build_subject_response(
         "routing_status": routing_status,
         "accessed_at": ctx.request_id,
     }
+
+    if similarity is not None:
+        response["similarity"] = float(similarity)
+        response["threshold"] = INTENT_THRESHOLDS[subject]
 
     if reason is not None:
         response[
@@ -1268,6 +1275,32 @@ async def load_intents() -> dict:
         raise ToolError(f"Could not load intent embeddings: {exc.message}") from exc
 
 
+def fetch_domains() -> dict:
+    url = os.environ["CONFIG_AGENT_URL"].rstrip("/") + "/domains"
+    response = requests.get(url, timeout=4)
+    response.raise_for_status()
+    payload = response.json()
+    if not isinstance(payload, dict) or not isinstance(payload.get("domains"), list):
+        raise ValueError("Invalid Config Agent domain registry")
+    return payload
+
+
+@mcp.resource("resource://domains")
+async def list_domains() -> dict:
+    """Return the domain registry managed by Config Agent."""
+    return await asyncio.to_thread(fetch_domains)
+
+
+@mcp.resource("resource://domains/{domain_id}")
+async def get_domain(domain_id: str) -> dict:
+    """Read one domain by its canonical ID."""
+    registry = await asyncio.to_thread(fetch_domains)
+    for domain in registry["domains"]:
+        if domain["id"] == domain_id:
+            return domain
+    raise ValueError("Unknown domain")
+
+
 @mcp.resource(
     "resource://{question}/subject"
 )
@@ -1713,6 +1746,7 @@ async def get_subject(
     return build_subject_response(
         ctx,
         subject=best_subject,
+        similarity=best_distance,
         text=best_text or "",
         routing_status="ok",
     )
