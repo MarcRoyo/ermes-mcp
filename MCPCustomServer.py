@@ -1275,6 +1275,18 @@ async def load_intents() -> dict:
         raise ToolError(f"Could not load intent embeddings: {exc.message}") from exc
 
 
+@mcp.resource("resource://intents")
+async def intent_examples() -> dict:
+    """Supply compact intent examples from JSON even when Milvus is offline."""
+    examples = await asyncio.to_thread(read_intent_examples)
+    # Sample across the file so the first group of examples cannot dominate.
+    samples = {}
+    for subject, texts in examples.items():
+        count = min(4, len(texts))
+        samples[subject] = [texts[i * len(texts) // count][:160] for i in range(count)]
+    return {"intents": samples}
+
+
 def fetch_domains() -> dict:
     directory = Path(os.getenv("ERMES_DOMAINS_DIR", "domains"))
     return {"domains": load_domains(directory)}
