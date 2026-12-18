@@ -1,5 +1,4 @@
 import os
-import requests
 import asyncio
 import base64
 import json
@@ -21,6 +20,7 @@ from sqlglot.errors import SqlglotError
 
 from uuid import UUID
 
+from domain_registry import load_domains
 from financial_datasets import DatasetRegistry, SelectionUpdateError
 from financial_records import (
     edit_bank_record, edit_managed_records, find_bank_records, find_institutions as lookup_institutions,
@@ -1276,13 +1276,8 @@ async def load_intents() -> dict:
 
 
 def fetch_domains() -> dict:
-    url = os.environ["CONFIG_AGENT_URL"].rstrip("/") + "/domains"
-    response = requests.get(url, timeout=4)
-    response.raise_for_status()
-    payload = response.json()
-    if not isinstance(payload, dict) or not isinstance(payload.get("domains"), list):
-        raise ValueError("Invalid Config Agent domain registry")
-    return payload
+    directory = Path(os.getenv("ERMES_DOMAINS_DIR", "domains"))
+    return {"domains": load_domains(directory)}
 
 
 @mcp.resource("resource://domains")

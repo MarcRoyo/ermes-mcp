@@ -30,6 +30,7 @@ RUN mkdir -p data cache delta_data && chown user:user . data cache delta_data
 
 COPY --from=builder /home/user/app/.venv ./.venv
 COPY --chown=user:user *.py ./
+COPY --from=config --chown=user:user domain_registry.py ./
 COPY --from=financial --chown=user:user patrimony_admin.py financial_ids.py bank_accounts.py bank_accounts_admin.py ./
 
 USER user
