@@ -21,6 +21,7 @@ from sqlglot.errors import SqlglotError
 from uuid import UUID
 
 from domain_registry import load_domains
+from intent_classifier import classify, load_config, search
 from financial_datasets import DatasetRegistry, SelectionUpdateError
 from financial_records import (
     edit_bank_record, edit_managed_records, find_bank_records, find_institutions as lookup_institutions,
@@ -52,17 +53,6 @@ DEFAULT_SUBJECT = "unknown"
 
 CHAT_CONVERSATION_PATH = "./delta_data/chat_conversation_data"
 WEB_SCRAPING_PATH = "./delta_data/web_scraping_data"
-
-
-INTENT_THRESHOLDS = {
-    "finances": 0.7,
-    "hora": 0.75,
-    "index": 0.75,
-    "musica": 0.75,
-    "para-musica": 0.75,
-    "temps": 0.75,
-    "train": 0.75,
-}
 
 
 UTC_TIMESTAMP = pa.timestamp(
@@ -538,7 +528,6 @@ def build_subject_response(
     text: str = "",
     routing_status: str = "ok",
     reason: str | None = None,
-    similarity: float | None = None,
 ) -> dict:
     """
     Build the standard intent-classification response.
@@ -559,43 +548,12 @@ def build_subject_response(
         "accessed_at": ctx.request_id,
     }
 
-    if similarity is not None:
-        response["similarity"] = float(similarity)
-        response["threshold"] = INTENT_THRESHOLDS[subject]
-
     if reason is not None:
         response[
             "reason"
         ] = reason
 
     return response
-
-
-def extract_entity_field(
-    entity,
-    field_name: str,
-):
-    """
-    Read a field from the different entity representations PyMilvus may
-    return.
-    """
-
-    if entity is None:
-        return None
-
-    if isinstance(
-        entity,
-        dict,
-    ):
-        return entity.get(
-            field_name
-        )
-
-    return getattr(
-        entity,
-        field_name,
-        None,
-    )
 
 
 # =============================================================================
@@ -1101,7 +1059,7 @@ def build_intents_schema():
 
     indexes = MilvusClient.prepare_index_params()
     indexes.add_index(field_name="id", index_type="AUTOINDEX")
-    indexes.add_index(field_name="vector", index_type="AUTOINDEX", metric_type="IP")
+    indexes.add_index(field_name="vector", index_type="AUTOINDEX", metric_type=load_config(INTENTS_DATA_DIR).retrieval.metric_type)
     return schema, indexes
 
 
@@ -1315,28 +1273,19 @@ async def get_subject(
     question: str,
     ctx: Context,
 ) -> dict:
-    """
-    Semantic intent classification.
+    """Classify a message using the current config-agent settings."""
+    try:
+        config = load_config(INTENTS_DATA_DIR)
+    except Exception:
+        logger.exception("Invalid intent classifier configuration")
+        return build_subject_response(ctx, subject=DEFAULT_SUBJECT, routing_status="degraded",
+                                      reason="invalid_classifier_config")
+    response = await classify_question(question, ctx, config)
+    response["fallback_enabled"] = config.fallback.enabled
+    return response
 
-    Behaviour:
 
-    successful classification
-        -> actual subject, routing_status=ok
-
-    classifier works but no known intent exceeds its threshold
-        -> out_of_scope, routing_status=ok
-
-    missing/empty intent collection
-        -> unknown, routing_status=degraded
-
-    Milvus unavailable
-        -> unknown, routing_status=degraded
-
-    embedding/internal failure
-        -> unknown, routing_status=degraded
-    """
-
-    # -------------------------------------------------------------------------
+async def classify_question(question, ctx, config):
     # Decode input
     # -------------------------------------------------------------------------
 
@@ -1503,21 +1452,10 @@ async def get_subject(
 
     try:
         result = await asyncio.to_thread(
-            client.search,
-            collection_name=(
-                INTENTS_COLLECTION
-            ),
-            data=query_vectors,
-            limit=10,
-            output_fields=[
-                "text",
-                "subject",
-            ],
-            search_params={
-                "metric_type":
-                    "IP"
-            },
+            search, client, INTENTS_COLLECTION, query_vectors, config.retrieval
         )
+        if result:
+            decision = classify(result, config)
 
     except MilvusException:
         logger.exception(
@@ -1572,191 +1510,19 @@ async def get_subject(
 
 
     # -------------------------------------------------------------------------
-    # Parse candidates
-    # -------------------------------------------------------------------------
-
-    best_subject = None
-    best_text = None
-    best_distance = None
-
-    found_any_hit = False
-
-    try:
-        for result_item in result:
-
-            if not result_item:
-                continue
-
-            for element in result_item:
-
-                found_any_hit = True
-
-                entity = getattr(
-                    element,
-                    "entity",
-                    None,
-                )
-
-                subject = (
-                    extract_entity_field(
-                        entity,
-                        "subject",
-                    )
-                )
-
-                text = (
-                    extract_entity_field(
-                        entity,
-                        "text",
-                    )
-                )
-
-                distance = getattr(
-                    element,
-                    "distance",
-                    None,
-                )
-
-                logger.debug(
-                    "Intent candidate: "
-                    "subject=%s "
-                    "distance=%s "
-                    "text=%s",
-                    subject,
-                    distance,
-                    text,
-                )
-
-
-                if subject is None:
-                    logger.warning(
-                        "Ignoring Milvus hit "
-                        "without subject"
-                    )
-
-                    continue
-
-
-                threshold = (
-                    INTENT_THRESHOLDS.get(
-                        subject
-                    )
-                )
-
-
-                if threshold is None:
-                    logger.warning(
-                        "Ignoring unsupported "
-                        "intent returned by Milvus: %s",
-                        subject,
-                    )
-
-                    continue
-
-
-                if distance is None:
-                    logger.warning(
-                        "Ignoring intent '%s' "
-                        "without similarity score",
-                        subject,
-                    )
-
-                    continue
-
-
-                if distance < threshold:
-                    continue
-
-
-                if (
-                    best_distance is None
-                    or distance > best_distance
-                ):
-                    best_subject = (
-                        subject
-                    )
-
-                    best_text = (
-                        text
-                    )
-
-                    best_distance = (
-                        distance
-                    )
-
-    except Exception:
-        logger.exception(
-            "Intent classification degraded: "
-            "invalid Milvus search result"
-        )
-
-        return build_subject_response(
-            ctx,
-            subject=DEFAULT_SUBJECT,
-            routing_status="degraded",
-            reason="invalid_milvus_result",
-        )
-
-
-    # -------------------------------------------------------------------------
-    # Collection exists but contains no hits
-    # -------------------------------------------------------------------------
-
-    if not found_any_hit:
-        logger.warning(
-            "Intent classification degraded: "
-            "collection '%s' has no intent entries",
-            INTENTS_COLLECTION,
-        )
-
-        return build_subject_response(
-            ctx,
-            subject=DEFAULT_SUBJECT,
-            routing_status="degraded",
-            reason="no_intents_available",
-        )
-
-
-    # -------------------------------------------------------------------------
-    # Valid classifier, no intent above threshold
-    # -------------------------------------------------------------------------
-
-    if best_subject is None:
-
-        logger.info(
-            "Intent classification result: "
-            "out_of_scope"
-        )
-
-        return build_subject_response(
-            ctx,
-            subject="out_of_scope",
-            text="out of scope",
-            routing_status="ok",
-            reason=(
-                "no_match_above_threshold"
-            ),
-        )
-
-
-    # -------------------------------------------------------------------------
-    # Successful classification
-    # -------------------------------------------------------------------------
-
-    logger.info(
-        "Intent classified: "
-        "subject=%s similarity=%s",
-        best_subject,
-        best_distance,
-    )
-
-    return build_subject_response(
+    # Return the threshold actually used so older routers accept consensus.
+    # A stale Milvus label must never become a routable intent.
+    if decision["candidate"] not in {path.stem for path in INTENTS_DATA_DIR.glob("*.json")}:
+        decision["reason"] = "unsupported_intent"
+    logger.info("Intent classification: %s", decision)
+    accepted = decision["reason"] in ("strong", "consensus")
+    best = max(result, key=lambda hit: hit.score)
+    response = build_subject_response(
         ctx,
-        subject=best_subject,
-        similarity=best_distance,
-        text=best_text or "",
-        routing_status="ok",
+        subject=best.subject if accepted else "out_of_scope",
+        text=best.text if accepted else "out of scope",
     )
+    return {**response, **decision}
 
 
 # =============================================================================
