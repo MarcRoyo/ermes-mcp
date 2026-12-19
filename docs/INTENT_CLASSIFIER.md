@@ -1,5 +1,15 @@
 # Milvus intent classification
 
+The orchestrator normalizes canonical UUIDs to the literal token `<uuid>`
+before requesting the subject resource. MCP embeds the text it receives.
+Direct callers should apply the same substitution for comparable scores.
+The planner and agents receive the original message.
+
+Use placeholders in `${ERMES_DATA_ROOT}/config-agent/data/finances.json`,
+for example `Canvia l'assentament <uuid> a la categoria Regals`.
+Run the MCP tool `load_intents` to embed missing examples. It skips existing
+subject/text pairs and preserves other rows. It does not remove obsolete examples.
+
 MCP retrieves the nearest examples for each message. The closest example
 proposes an intent. Other examples can confirm that proposal or reveal a
 close competitor. They cannot promote a different label by majority vote.
