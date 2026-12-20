@@ -119,12 +119,14 @@ class DatasetRegistry:
     def create(self, sql: str, *, selection_id: str | None = None) -> dict:
         query, sources = validated_query(sql)
         selected_rows = None
+        source_truncated = False
         if selection_id is not None:
             with self._lock:
                 entry = self._datasets.get(selection_id)
             if entry is None or entry[1] is None or sources != {"journal_entries"}:
                 raise SelectionUpdateError("Select individual journal entries again before grouping them.")
             selected_rows = entry[1].rows
+            source_truncated = entry[0]["truncated"]
 
         limit = query.args.get("limit")
         if limit is not None and (
@@ -191,6 +193,8 @@ class DatasetRegistry:
             "rows": rows,
             "row_count": len(rows),
             "truncated": result.num_rows > MAX_RESULTS,
+            "source_truncated": source_truncated,
+            "result_kind": "journal_rows" if journal_selection is not None else "table",
         }
         with self._lock:
             if len(self._datasets) == MAX_DATASETS:
@@ -216,7 +220,9 @@ class DatasetRegistry:
             entry = self._datasets.get(selection_id)
         if entry is None:
             raise SelectionUpdateError("The data selection does not exist or has expired. Select the journal entries again.")
-        _, selection = entry
+        dataset, selection = entry
+        if dataset["truncated"]:
+            raise SelectionUpdateError("The selection is truncated. Narrow the query before updating journal entries.")
         if selection is None or not selection.keys:
             raise SelectionUpdateError("Select individual journal entries before assigning a category.")
 
