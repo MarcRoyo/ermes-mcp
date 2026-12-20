@@ -240,7 +240,7 @@ class DatasetRegistry:
                 raise SelectionUpdateError("The selected rows could not be matched. Select the journal entries again.")
             yield root, journal, table, mask
 
-    def assign_journal_category(self, selection_id: str, category: str) -> dict:
+    def assign_journal_category_by_selection(self, selection_id: str, category: str) -> dict:
         with self.journal_selection_for_update(selection_id) as (root, journal, table, mask):
             return self._assign_category(journal, table, mask, self._resolve_category(root, category))
 

@@ -340,10 +340,10 @@ async def get_data_from_selection(selection_id: str) -> dict:
 
 
 @mcp.tool(annotations={"readOnlyHint": False, "destructiveHint": True, "openWorldHint": False})
-async def assign_journal_category(selection_id: str, category: str) -> dict:
+async def assign_journal_category_by_selection(selection_id: str, category: str) -> dict:
     """Assign an existing category by name or ID to the retained journal rows."""
     try:
-        return await trace_write(data_selections.assign_journal_category, selection_id, category)
+        return await trace_write(data_selections.assign_journal_category_by_selection, selection_id, category)
     except SelectionUpdateError as exc:
         raise ToolError(str(exc)) from exc
     except (KeyError, DeltaError, OSError, pa.ArrowException) as exc:
