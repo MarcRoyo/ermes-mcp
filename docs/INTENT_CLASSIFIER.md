@@ -1,9 +1,11 @@
 # Milvus intent classification
 
-The orchestrator normalizes canonical UUIDs to the literal token `<uuid>`
-before requesting the subject resource. MCP embeds the text it receives.
-Direct callers should apply the same substitution for comparable scores.
-The planner and agents receive the original message.
+This legacy resource remains available for direct callers and index
+maintenance. Normal conversations use cached lexical retrieval in the
+orchestrator. MCP still supplies domain definitions. The embedding model and
+Milvus client initialize lazily on explicit use. The settings below only
+affect the legacy interface. To reproduce historical lookups, replace
+canonical UUIDs with the literal token `<uuid>` before encoding the request.
 
 Use placeholders in `${ERMES_DATA_ROOT}/config-agent/data/finances.json`,
 for example `Canvia l'assentament <uuid> a la categoria Regals`.
@@ -18,14 +20,12 @@ close competitor. They cannot promote a different label by majority vote.
 flowchart TD
     Q["Embed user message"] --> K["Retrieve top k from Milvus"]
     K --> M{"Clear lead over other intents?"}
-    M -->|No| F{"LLM fallback enabled?"}
+    M -->|No| F["Return out_of_scope"]
     M -->|Yes| S{"Strong similarity?"}
-    S -->|Yes| A["Return intent to router"]
+    S -->|Yes| A["Return accepted subject"]
     S -->|No| C{"Consensus enabled and all checks pass?"}
     C -->|Yes| A
     C -->|No| F
-    F -->|Yes| L["LLM intent classifier"]
-    F -->|No| R["Conversational handling"]
 ```
 
 ## Configuration
@@ -84,18 +84,15 @@ A label must also have a corresponding intent JSON file.
 
 For “digues els meus assentaments contables de desembre”, the recorded
 top score was 0.6785. All ten hits supported `finances`, with mean 0.6063
-and both ratios equal to 1. The router accepts the consensus threshold
-of 0.60 and proceeds to financial planning.
+and both ratios equal to 1. This example passes the historical consensus threshold of 0.60.
 
 Look for `Intent classification:` in MCP logs. The subject resource returns
 the measurements and a reason such as `strong`, `consensus`, `ambiguous`,
 `insufficient_evidence` or `unsupported_intent`. Rejections return
 `out_of_scope`. An empty index or failed search returns degraded status.
 
-Disabling fallback skips LLM **intent classification** on rejection or a
-degraded response. It still permits conversation. If MCP is unreachable or
-the YAML is invalid, the router cannot read that flag and uses its default
-LLM fallback.
+The fallback flag remains response metadata for legacy callers. It has no
+effect on the current Planner.
 
 ## Index compatibility
 

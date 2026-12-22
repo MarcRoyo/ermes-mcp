@@ -36,7 +36,7 @@ from fastmcp.tools.tool import ToolResult
 
 from mcp.types import TextContent
 
-from pymilvus import DataType, MilvusClient, model
+from pymilvus import DataType, MilvusClient
 from pymilvus.exceptions import MilvusException
 
 
@@ -463,6 +463,7 @@ def get_embedding_function():
             "Initializing embedding function"
         )
 
+        from pymilvus import model
         _embedding_fn = (
             model.DefaultEmbeddingFunction()
         )
@@ -1534,25 +1535,6 @@ if __name__ == "__main__":
     logger.info(
         "Starting ERMES MCP server"
     )
-
-    try:
-        logger.info(
-            "Warming up embedding model"
-        )
-
-        get_embedding_function()
-
-        logger.info(
-            "Embedding model ready"
-        )
-
-    except Exception:
-        logger.exception(
-            "Embedding warm-up failed. "
-            "MCP will start in degraded mode "
-            "and retry when intent classification "
-            "is requested."
-        )
 
     mcp.run(
         transport="http",
