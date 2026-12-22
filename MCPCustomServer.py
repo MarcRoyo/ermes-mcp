@@ -36,6 +36,8 @@ from fastmcp.tools.tool import ToolResult
 
 from mcp.types import TextContent
 
+from urllib.request import urlopen
+from http.client import HTTPException
 from pymilvus import DataType, MilvusClient
 from pymilvus.exceptions import MilvusException
 
@@ -396,6 +398,13 @@ def get_milvus_client() -> MilvusClient:
 
     global _milvus_client
 
+    try:
+        with urlopen("http://milvus-standalone:9091/healthz", timeout=2) as response:
+            if response.status != 200:
+                raise OSError("Unhealthy Milvus")
+    except (OSError, HTTPException) as exc:
+        raise MilvusException(message="Milvus unavailable. Run task semantic:up in ermes-stack.") from exc
+
     if _milvus_client is not None:
         return _milvus_client
 
@@ -409,7 +418,7 @@ def get_milvus_client() -> MilvusClient:
         )
 
         _milvus_client = MilvusClient(
-            uri=MILVUS_URI,
+            uri=MILVUS_URI, timeout=3,
         )
 
         logger.info(
@@ -1319,6 +1328,33 @@ async def classify_question(question, ctx, config):
 
 
     # -------------------------------------------------------------------------
+    # Milvus connection
+    # -------------------------------------------------------------------------
+
+    try:
+        client = await asyncio.to_thread(
+            get_milvus_client
+        )
+
+    except Exception:
+        logger.exception(
+            "Intent classification degraded: "
+            "Milvus unavailable"
+        )
+
+        await asyncio.to_thread(
+            reset_milvus_client
+        )
+
+        return build_subject_response(
+            ctx,
+            subject=DEFAULT_SUBJECT,
+            routing_status="degraded",
+            reason="milvus_unavailable",
+        )
+
+
+    # -------------------------------------------------------------------------
     # Embedding
     # -------------------------------------------------------------------------
 
@@ -1349,33 +1385,6 @@ async def classify_question(question, ctx, config):
             subject=DEFAULT_SUBJECT,
             routing_status="degraded",
             reason="embedding_failed",
-        )
-
-
-    # -------------------------------------------------------------------------
-    # Milvus connection
-    # -------------------------------------------------------------------------
-
-    try:
-        client = await asyncio.to_thread(
-            get_milvus_client
-        )
-
-    except Exception:
-        logger.exception(
-            "Intent classification degraded: "
-            "Milvus unavailable"
-        )
-
-        await asyncio.to_thread(
-            reset_milvus_client
-        )
-
-        return build_subject_response(
-            ctx,
-            subject=DEFAULT_SUBJECT,
-            routing_status="degraded",
-            reason="milvus_unavailable",
         )
 
 
