@@ -268,6 +268,37 @@ class DatasetRegistry:
                     raise SelectionUpdateError("Select uncategorized records from this result only.")
             return self._assign_category(journal, table, mask, target)
 
+    def assign_journal_categories(self, selection_id: str, changes: list[dict]) -> dict:
+        """Validate every row and target before committing one version of the journal."""
+        with self.journal_selection_for_update(selection_id) as (root, journal, table, mask):
+            if not 1 <= len(changes) <= MAX_RESULTS:
+                raise SelectionUpdateError("Invalid change count.")
+            ids = table["record_id"].to_pylist()
+            counts = Counter(ids)
+            positions = {key: i for i, key in enumerate(ids) if mask[i] and counts[key] == 1 and key}
+            catalog = DeltaTable(str(root / "categories")).to_pyarrow_table(columns=["id", "name", "is_active"])
+            catalog_ids = Counter(catalog["id"].to_pylist())
+            active = {row["id"]: row["name"] for row in catalog.to_pylist()
+                      if row["is_active"] and catalog_ids[row["id"]] == 1}
+            category_ids = table["category_id"].to_pylist()
+            names = table["category_name"].to_pylist()
+            totals = Counter()
+            for change in changes:
+                index = positions.pop(change["key"], None)
+                target = change["value"]
+                if index is None or target not in active or active[target] != change["label"]:
+                    raise SelectionUpdateError("Invalid record or changed category. Refresh the workspace.")
+                if (category_ids[index] or "") != change["previous"] or category_ids[index] == target:
+                    raise SelectionUpdateError("The original category does not match the requested change.")
+                category_ids[index], names[index] = target, active[target]
+                totals[target] += 1
+            for column, values in (("category_id", category_ids), ("category_name", names)):
+                table = table.set_column(table.schema.get_field_index(column), column, pa.array(values, pa.string()))
+            write_deltalake(journal, table, mode="overwrite", schema_mode="merge")
+            return {"updated_rows": len(changes), "categories": [
+                {"category_name": active[key], "updated_rows": count} for key, count in totals.items()
+            ]}
+
     def assign_journal_category_by_record_id(self, record_id: UUID, category: str) -> dict:
         root = Path(os.environ["ERMES_FINANCIAL_DATA_ROOT"])
         with (root / ".journal_entries.lock").open("a") as lock:

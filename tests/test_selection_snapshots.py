@@ -68,3 +68,32 @@ class SnapshotTests(unittest.TestCase):
                              {"a": "x", "b": None, "c": "x", "d": None})
             with self.assertRaisesRegex(SelectionUpdateError, "changed"):
                 apply(["b"])
+
+    def test_multiple_categories_commit_once_or_not_at_all(self):
+        from deltalake import DeltaTable
+        with TemporaryDirectory() as root, patch.dict(os.environ, ERMES_FINANCIAL_DATA_ROOT=root):
+            path = root + "/journal_entries"
+            write_deltalake(path, pa.table({
+                "record_id": ["a", "b", "c", "d"], "category_id": ["x", None, None, "y"],
+                "category_name": ["Food", None, None, "Travel"],
+            }))
+            write_deltalake(root + "/categories", pa.table({
+                "id": ["x", "y"], "name": ["Food", "Travel"], "is_active": [True, True],
+            }))
+            registry = DatasetRegistry(track_journal_rows=True)
+            source = registry.create("SELECT * FROM journal_entries WHERE record_id <> 'd'")
+            changes = [dict(key="a", previous="x", value="y", label="Travel"),
+                       dict(key="b", previous="", value="x", label="Food"),
+                       dict(key="c", previous="", value="x", label="Food")]
+            for bad in (dict(key="b"), dict(key="d"), dict(previous="x"), dict(label="Renamed"), dict(value="z")):
+                with self.assertRaises(SelectionUpdateError):
+                    registry.assign_journal_categories(source["id"], changes[:2] + [dict(changes[2], **bad)])
+                self.assertEqual(DeltaTable(path).version(), 0)
+            result = registry.assign_journal_categories(source["id"], changes)
+            self.assertEqual(result["updated_rows"], 3)
+            self.assertEqual(DeltaTable(path).version(), 1)
+            rows = DeltaTable(path).to_pyarrow_table().to_pylist()
+            self.assertEqual({r["record_id"]: r["category_name"] for r in rows},
+                             {"a": "Travel", "b": "Food", "c": "Food", "d": "Travel"})
+            with self.assertRaisesRegex(SelectionUpdateError, "changed"):
+                registry.assign_journal_categories(source["id"], changes)

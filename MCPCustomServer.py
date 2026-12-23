@@ -366,6 +366,17 @@ async def assign_journal_category_subset(selection_id: str, category: str, recor
 
 
 @mcp.tool(annotations={"readOnlyHint": False, "destructiveHint": True, "openWorldHint": False})
+async def assign_journal_categories(selection_id: str, changes: list[dict[str, str]]) -> dict:
+    """Commit a batch of category changes against one retained journal version."""
+    try:
+        return await trace_write(data_selections.assign_journal_categories, selection_id, changes)
+    except SelectionUpdateError as exc:
+        raise ToolError(str(exc)) from exc
+    except (KeyError, DeltaError, OSError, pa.ArrowException) as exc:
+        raise ToolError("Could not save the journal category changes.") from exc
+
+
+@mcp.tool(annotations={"readOnlyHint": False, "destructiveHint": True, "openWorldHint": False})
 async def assign_journal_category_by_record_id(record_id: UUID, category: str) -> dict:
     """Assign one existing category by name or ID to the journal entry with this record ID."""
     try:
