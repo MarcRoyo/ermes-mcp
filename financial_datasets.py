@@ -93,6 +93,7 @@ class SelectionUpdateError(ValueError):
 @dataclass(frozen=True)
 class JournalSelection:
     version: int
+    directory: int
     keys: tuple[tuple, ...]
     rows: pa.Table
 
@@ -147,6 +148,8 @@ class DatasetRegistry:
             for name in sources:
                 if selected_rows is None:
                     try:
+                        if track_rows:
+                            directory = (root / name).stat().st_ino if (root / name).exists() else None
                         delta = DeltaTable(str(root / name))
                     except TableNotFoundError:
                         if name != "assets" or "bank_accounts" not in sources:
@@ -181,7 +184,7 @@ class DatasetRegistry:
         if journal_snapshot is not None:
             positions = visible.column(visible.num_columns - 1)
             selected = journal_snapshot.take(positions)
-            journal_selection = JournalSelection(version, tuple(journal_row_keys(selected)), selected)
+            journal_selection = JournalSelection(version, directory, tuple(journal_row_keys(selected)), selected)
             visible = visible.select([
                 index for index, name in enumerate(visible.column_names) if name != ROW_POSITION
             ])
@@ -232,7 +235,7 @@ class DatasetRegistry:
         with (root / ".journal_entries.lock").open("a") as lock:
             flock(lock, LOCK_EX)
             journal = DeltaTable(path)
-            if journal.version() != selection.version:
+            if journal.version() != selection.version or Path(path).stat().st_ino != selection.directory:
                 raise SelectionUpdateError("Journal entries have changed. Select the rows again before assigning a category.")
             table = read_table(journal, "journal_entries")
             remaining = Counter(selection.keys)

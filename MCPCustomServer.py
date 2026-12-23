@@ -20,6 +20,7 @@ from sqlglot.errors import SqlglotError
 
 from uuid import UUID
 
+from delta_backups import protected_write, register_backups
 from domain_registry import load_domains
 from intent_classifier import classify, load_config, search
 from financial_datasets import DatasetRegistry, SelectionUpdateError
@@ -153,6 +154,8 @@ mcp = FastMCP(
     name="Dice Roller"
 )
 
+
+register_backups(mcp)
 
 datasets = DatasetRegistry()
 data_selections = DatasetRegistry(track_journal_rows=True)
@@ -616,6 +619,7 @@ async def roll_dice(
 # Web scraping persistence
 # =============================================================================
 
+@protected_write
 def _write_web_scraping_data(
     capture_time: datetime,
     data_type: str,
@@ -715,6 +719,7 @@ async def add_web_scrapping_data(
         return -1
 
 
+@protected_write
 def _remove_web_scraping_data():
     """
     Blocking Delta delete.
@@ -956,6 +961,7 @@ async def query_web_scrapping_data(
 # Conversation persistence
 # =============================================================================
 
+@protected_write
 def _write_chat_conversation_item(
     capture_time: datetime,
     session_id: str,

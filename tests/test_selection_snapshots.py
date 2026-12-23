@@ -97,3 +97,24 @@ class SnapshotTests(unittest.TestCase):
                              {"a": "Travel", "b": "Food", "c": "Food", "d": "Travel"})
             with self.assertRaisesRegex(SelectionUpdateError, "changed"):
                 registry.assign_journal_categories(source["id"], changes)
+
+    def test_same_version_restore_invalidates_previous_selection(self):
+        from delta_backups import Archives
+        with TemporaryDirectory() as root:
+            base = Path(root)
+            roots = {name: base / name for name in ("financial", "mcp")}
+            for path in roots.values():
+                path.mkdir()
+            (base / "backups").mkdir()
+            write_deltalake(str(roots["financial"] / "journal_entries"), pa.table({"amount": [1]}))
+            with patch.dict(os.environ, ERMES_FINANCIAL_DATA_ROOT=str(roots["financial"])):
+                registry = DatasetRegistry(track_journal_rows=True)
+                retained = registry.create("SELECT * FROM journal_entries")
+                backups = Archives(base / "backups", roots)
+                create = backups.run("s", "create")
+                package = backups.run("s", "confirm", token=create["token"])["package"]
+                restore = backups.run("s", "restore", package=package)
+                backups.run("s", "confirm", token=restore["token"])
+                with self.assertRaisesRegex(SelectionUpdateError, "changed"):
+                    with registry.journal_selection_for_update(retained["id"]):
+                        self.fail("A selection from before the restore was accepted")
