@@ -38,3 +38,33 @@ class SnapshotTests(unittest.TestCase):
             write_deltalake(root + "/journal_entries", rows, mode="append")
             with self.assertRaisesRegex(SelectionUpdateError, "changed"):
                 registry.assign_journal_category_by_selection(small["id"], "Demo")
+
+    def test_workspace_subset_is_atomic_and_version_bound(self):
+        from deltalake import DeltaTable
+        with TemporaryDirectory() as root, patch.dict(os.environ, ERMES_FINANCIAL_DATA_ROOT=root):
+            path = root + "/journal_entries"
+            write_deltalake(path, pa.table({
+                "record_id": ["a", "b", "c", "d"], "category_id": pa.nulls(4, pa.string()),
+                "category_name": pa.nulls(4, pa.string()),
+            }))
+            write_deltalake(root + "/categories", pa.table({
+                "id": ["x", "y"], "name": ["Food", "Old"], "is_active": [True, False],
+            }))
+            registry = DatasetRegistry(track_journal_rows=True)
+            source = registry.create("SELECT * FROM journal_entries WHERE record_id <> 'd'")
+            def apply(ids, category="x", label="Food"):
+                return registry.assign_journal_category_by_selection(source["id"], category, ids, label)
+
+            for ids in ([], ["a", "a"], ["a", "d"], ["missing"]):
+                with self.assertRaises(SelectionUpdateError):
+                    apply(ids)
+            with self.assertRaises(SelectionUpdateError):
+                apply(["a"], "y", "Old")
+            with self.assertRaises(SelectionUpdateError):
+                apply(["a"], label="Renamed")
+            self.assertEqual(apply(["a", "c"])["updated_rows"], 2)
+            records = DeltaTable(path).to_pyarrow_table().to_pylist()
+            self.assertEqual({r["record_id"]: r["category_id"] for r in records},
+                             {"a": "x", "b": None, "c": "x", "d": None})
+            with self.assertRaisesRegex(SelectionUpdateError, "changed"):
+                apply(["b"])

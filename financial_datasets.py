@@ -246,9 +246,27 @@ class DatasetRegistry:
                 raise SelectionUpdateError("The selected rows could not be matched. Select the journal entries again.")
             yield root, journal, table, mask
 
-    def assign_journal_category_by_selection(self, selection_id: str, category: str) -> dict:
+    def assign_journal_category_by_selection(self, selection_id: str, category: str,
+                                             record_ids: list[str] | None = None,
+                                             expected_name: str | None = None) -> dict:
         with self.journal_selection_for_update(selection_id) as (root, journal, table, mask):
-            return self._assign_category(journal, table, mask, self._resolve_category(root, category))
+            target = self._resolve_category(root, category)
+            if record_ids is not None or expected_name is not None:
+                # A workspace request must never fall back to updating the whole selection.
+                if (not record_ids or len(record_ids) > MAX_RESULTS or len(set(record_ids)) != len(record_ids)
+                        or target["id"] != category or expected_name != target["name"] or not target["is_active"]):
+                    raise SelectionUpdateError("Invalid selection or category. Refresh the workspace.")
+                wanted = set(record_ids)
+                ids = table["record_id"].to_pylist()
+                counts = Counter(ids)
+                if any(counts[key] != 1 for key in wanted):
+                    raise SelectionUpdateError("Missing or ambiguous record.")
+                mask = [included and key in wanted for included, key in zip(mask, ids)]
+                if sum(mask) != len(wanted) or any(
+                    selected and value is not None for selected, value in zip(mask, table["category_id"].to_pylist())
+                ):
+                    raise SelectionUpdateError("Select uncategorized records from this result only.")
+            return self._assign_category(journal, table, mask, target)
 
     def assign_journal_category_by_record_id(self, record_id: UUID, category: str) -> dict:
         root = Path(os.environ["ERMES_FINANCIAL_DATA_ROOT"])
@@ -272,7 +290,7 @@ class DatasetRegistry:
     @staticmethod
     def _resolve_category(root: Path, category: str) -> dict:
         try:
-            categories = DeltaTable(str(root / "categories")).to_pyarrow_table(columns=["id", "name"])
+            categories = DeltaTable(str(root / "categories")).to_pyarrow_table()
         except TableNotFoundError as exc:
             raise SelectionUpdateError("There are no categories yet.") from exc
         category = category.strip().casefold()
