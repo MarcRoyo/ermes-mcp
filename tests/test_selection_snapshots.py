@@ -15,6 +15,30 @@ with patch.object(sys, "path", [*sys.path, str(financial)]):
 
 
 class SnapshotTests(unittest.TestCase):
+    def test_rules_keep_the_direct_id_under_a_parent(self):
+        import json
+        from deltalake import DeltaTable
+
+        with TemporaryDirectory() as root, patch.dict(os.environ, ERMES_FINANCIAL_DATA_ROOT=root):
+            write_deltalake(root + "/journal_entries", pa.table({
+                "record_id": ["a", "b"], "description": ["Market", "Other"],
+                "category_id": pa.nulls(2, pa.string()), "category_name": pa.nulls(2, pa.string()),
+            }))
+            write_deltalake(root + "/categories", pa.table({
+                "id": ["root", "food"], "parent_id": [None, "root"],
+                "name": ["Despeses", "Food"], "is_active": [True, True],
+            }))
+            rule = dict(enabled=True, priority=1, when=dict(field="description", op="eq", value="Market"),
+                        then=dict(category_id="food"))
+            document = json.dumps(dict(schema_version=1, rules=[rule]))
+            write_deltalake(root + "/category_rules", pa.table({"revision":[1], "rules_json":[document]}))
+            registry = DatasetRegistry(track_journal_rows=True)
+            source = registry.create("SELECT * FROM journal_entries")
+            result = registry.auto_categorize_journal_entries(source["id"])
+            self.assertEqual(result["updated_rows"], 1)
+            rows = DeltaTable(root + "/journal_entries").to_pyarrow_table().to_pylist()
+            self.assertEqual({r["record_id"]: r["category_id"] for r in rows}, {"a":"food", "b":None})
+
     def test_retention_and_compatibility(self):
         with TemporaryDirectory() as root, patch.dict(os.environ, ERMES_FINANCIAL_DATA_ROOT=root):
             rows = pa.table({"amount": list(range(201))})

@@ -368,6 +368,26 @@ async def assign_journal_category_subset(selection_id: str, category: str, recor
         raise ToolError("Could not save the journal category assignment.") from exc
 
 
+@mcp.tool(annotations={"readOnlyHint": True, "openWorldHint": False})
+async def category_hierarchy() -> dict:
+    """Return category paths, classifications, dependencies and catalog revision."""
+    from categories import hierarchy
+    return await asyncio.to_thread(hierarchy, Path(os.environ["ERMES_FINANCIAL_DATA_ROOT"]))
+
+
+@mcp.tool(annotations={"readOnlyHint": False, "destructiveHint": True, "openWorldHint": False})
+async def manage_categories(envelope: dict[str, str]) -> dict:
+    """Apply one signed, confirmed tree operation at a specific catalog revision."""
+    from categories import execute
+    try:
+        result = await trace_write(execute, Path(os.environ["ERMES_FINANCIAL_DATA_ROOT"]), envelope)
+        return {"message": result}
+    except ValueError as exc:
+        raise ToolError(str(exc)) from exc
+    except (KeyError, TypeError, DeltaError, OSError, pa.ArrowException) as exc:
+        raise ToolError("No s’ha pogut verificar o desar el canvi.") from exc
+
+
 @mcp.tool(annotations={"readOnlyHint": False, "destructiveHint": True, "openWorldHint": False})
 async def assign_journal_categories(selection_id: str, changes: list[dict[str, str]]) -> dict:
     """Commit a batch of category changes against one retained journal version."""

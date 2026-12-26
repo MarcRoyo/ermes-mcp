@@ -337,6 +337,8 @@ class DatasetRegistry:
                 "More than one category has that name. Specify its ID."
                 if matches else "The specified category does not exist."
             )
+        if not matches[0].get("is_active", True):
+            raise SelectionUpdateError("The category is archived.")
         return matches[0]
 
     @staticmethod
