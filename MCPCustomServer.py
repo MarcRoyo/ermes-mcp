@@ -157,6 +157,37 @@ mcp = FastMCP(
 
 register_backups(mcp)
 
+
+@mcp.tool(annotations={"readOnlyHint": True, "openWorldHint": False})
+async def simulation_references(envelope: dict) -> dict:
+    """Return one signed, scoped financial observation."""
+    from simulation_store import reference
+    try:
+        return await asyncio.to_thread(reference, envelope)
+    except (ValueError, KeyError, TypeError, OSError, DeltaError, ArithmeticError):
+        raise ToolError("No s'ha pogut verificar la font financera.") from None
+
+
+@mcp.tool(annotations={"readOnlyHint": True, "openWorldHint": False})
+async def simulation_records(envelope: dict) -> dict:
+    """Read authorized, signed simulation selections."""
+    from simulation_store import read
+    try:
+        return await asyncio.to_thread(read, envelope)
+    except (ValueError, KeyError, TypeError, OSError, DeltaError, ArithmeticError):
+        raise ToolError("No s’han pogut obtenir les simulacions.") from None
+
+
+@mcp.tool(annotations={"readOnlyHint": False, "destructiveHint": False, "openWorldHint": False})
+async def commit_simulation(envelope: dict) -> dict:
+    """Commit one confirmed, signed simulation revision."""
+    from simulation_store import write
+    try:
+        return await trace_write(write, envelope)
+    except (ValueError, KeyError, TypeError, OSError, DeltaError, ArithmeticError):
+        raise ToolError("Revisa la versió i l’objectiu. Torna a obrir la simulació.") from None
+
+
 datasets = DatasetRegistry()
 data_selections = DatasetRegistry(track_journal_rows=True)
 
