@@ -159,6 +159,46 @@ register_backups(mcp)
 
 
 @mcp.tool(annotations={"readOnlyHint": True, "openWorldHint": False})
+async def baseline_records(envelope: dict) -> dict:
+    """Read an authenticated baseline or approval review."""
+    from baseline_store import read
+    try:
+        return await asyncio.to_thread(read, envelope)
+    except (ValueError, KeyError, TypeError, OSError, DeltaError, ArithmeticError):
+        raise ToolError("Revisa la font i la versió de la base.") from None
+
+
+@mcp.tool(annotations={"readOnlyHint": False, "destructiveHint": False, "openWorldHint": False})
+async def commit_baseline(envelope: dict) -> dict:
+    """Append an explicitly confirmed baseline transition."""
+    from baseline_store import write
+    try:
+        return await trace_write(write, envelope)
+    except (ValueError, KeyError, TypeError, OSError, DeltaError, ArithmeticError):
+        raise ToolError("Revisa els límits i les versions. Torna a obrir la revisió.") from None
+
+
+@mcp.tool(annotations={"readOnlyHint": True, "openWorldHint": False})
+async def plan_records(envelope: dict) -> dict:
+    """Read an authenticated catalogue, reference or plan."""
+    from plan_store import read
+    try:
+        return await asyncio.to_thread(read, envelope)
+    except (ValueError, KeyError, TypeError, OSError, DeltaError, ArithmeticError):
+        raise ToolError("Revisa la font i la versió del pla.") from None
+
+
+@mcp.tool(annotations={"readOnlyHint": False, "destructiveHint": False, "openWorldHint": False})
+async def commit_plan(envelope: dict) -> dict:
+    """Append an explicitly confirmed plan revision."""
+    from plan_store import write
+    try:
+        return await trace_write(write, envelope)
+    except (ValueError, KeyError, TypeError, OSError, DeltaError, ArithmeticError):
+        raise ToolError("Revisa els límits i les versions. Torna a obrir el context.") from None
+
+
+@mcp.tool(annotations={"readOnlyHint": True, "openWorldHint": False})
 async def planning_records(envelope: dict) -> dict:
     """Read an authenticated catalogue, reference or planning context."""
     from planning_store import read
