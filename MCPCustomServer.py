@@ -159,6 +159,26 @@ register_backups(mcp)
 
 
 @mcp.tool(annotations={"readOnlyHint": True, "openWorldHint": False})
+async def planning_records(envelope: dict) -> dict:
+    """Read an authenticated catalogue, reference or planning context."""
+    from planning_store import read
+    try:
+        return await asyncio.to_thread(read, envelope)
+    except (ValueError, KeyError, TypeError, OSError, DeltaError, ArithmeticError):
+        raise ToolError("Revisa la font i la versió del context.") from None
+
+
+@mcp.tool(annotations={"readOnlyHint": False, "destructiveHint": False, "openWorldHint": False})
+async def commit_planning_context(envelope: dict) -> dict:
+    """Append an explicitly confirmed planning context revision."""
+    from planning_store import write
+    try:
+        return await trace_write(write, envelope)
+    except (ValueError, KeyError, TypeError, OSError, DeltaError, ArithmeticError):
+        raise ToolError("Revisa els límits i les versions. Torna a obrir el context.") from None
+
+
+@mcp.tool(annotations={"readOnlyHint": True, "openWorldHint": False})
 async def simulation_references(envelope: dict) -> dict:
     """Return one signed, scoped financial observation."""
     from simulation_store import reference

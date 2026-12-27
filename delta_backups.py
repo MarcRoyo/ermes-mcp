@@ -26,7 +26,7 @@ from starlette.responses import JSONResponse
 NAME = re.compile(r"[\w][\w .-]{0,99}")
 PACKAGE = re.compile(r"ermes-\d{8}T\d{6}Z-[0-9a-f]{12}\.zip")
 LOCKS = ("institutions", "patrimony", "bank_accounts", "journal_entries", "categories",
-         "category_rules", "budgets", "financial_goals", "financial_projection_configurations")
+         "category_rules", "budgets", "financial_goals", "financial_projection_configurations", "financial_planning_contexts")
 MAX_FILES = 200000
 MAX_MANIFEST = 32 * 1024 * 1024
 MCP_ROOT = Path("delta_data")
